@@ -1,0 +1,42 @@
+# =========================
+# PYTHON & YAPAY ZEKA
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+logs/
+*.log
+
+# =========================
+# UNITY 3D SIMÜLASYONU
+# =========================
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]serSettings/
+
+# Unity Proje ve Çözüm Dosyaları (Otomatik üretilir)
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.boop
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# OS Dosyaları
+.DS_Store
+Thumbs.db
