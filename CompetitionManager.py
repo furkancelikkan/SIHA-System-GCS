@@ -67,6 +67,7 @@ TELEMETRY_FIELD_HEDEF_X = "hedef_merkez_X"
 TELEMETRY_FIELD_HEDEF_Y = "hedef_merkez_Y"
 TELEMETRY_FIELD_HEDEF_W = "hedef_genislik"
 TELEMETRY_FIELD_HEDEF_H = "hedef_yukseklik"
+TELEMETRY_FIELD_QR_PAYLOAD = "qr_payload"
 
 # Takım numarası dokümanda isteniyorsa doldurulur
 TELEMETRY_TEAM_FIELD = "takim_numarasi"
@@ -372,6 +373,7 @@ class CompetitionManager:
         hedef_merkez_y: int = 0,
         hedef_genislik: int = 0,
         hedef_yukseklik: int = 0,
+        qr_payload: Optional[str] = None,
     ) -> None:
         """Son bilinen telemetri değerlerini günceller (1 Hz gönderim bunu okur)."""
         with self._lock:
@@ -388,6 +390,7 @@ class CompetitionManager:
             self._telemetry_values[TELEMETRY_FIELD_HEDEF_Y] = int(hedef_merkez_y)
             self._telemetry_values[TELEMETRY_FIELD_HEDEF_W] = int(hedef_genislik)
             self._telemetry_values[TELEMETRY_FIELD_HEDEF_H] = int(hedef_yukseklik)
+            self._telemetry_values[TELEMETRY_FIELD_QR_PAYLOAD] = (qr_payload or "").strip()
 
     def _build_telemetry_json(self) -> Dict[str, Any]:
         with self._lock:

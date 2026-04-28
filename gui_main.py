@@ -3,13 +3,60 @@ import math
 import json
 import socket
 import time
+import logging
+import os
 import numpy as np
 import cv2
 from ultralytics import YOLO
 from pymavlink import mavutil
 from PySide6.QtWidgets import QApplication, QMainWindow, QLabel, QTextEdit, QVBoxLayout, QHBoxLayout, QWidget, QPushButton, QProgressBar, QGroupBox, QLCDNumber, QFrame, QDial, QGridLayout, QScrollArea, QButtonGroup, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView
-from PySide6.QtCore import QThread, Signal, Qt, QTimer, QTime, QDateTime
+from PySide6.QtCore import QThread, Signal, Qt, QTimer, QTime, QDateTime, QObject
 from PySide6.QtGui import QImage, QPixmap, QPainter, QColor, QPen, QBrush, QFont
+
+from CompetitionManager import CompetitionManager
+
+
+class UiLogEmitter(QObject):
+    log_signal = Signal(str, str, str)
+
+
+class QtLogHandler(logging.Handler):
+    def __init__(self, emitter):
+        super().__init__()
+        self.emitter = emitter
+
+    def emit(self, record):
+        try:
+            ts = time.strftime("%H:%M:%S", time.localtime(record.created))
+            level = record.levelname.upper()
+            module = record.name
+            msg = record.getMessage()
+            line = f"[{ts} | {level}] {module} | {msg}"
+            self.emitter.log_signal.emit(line, level, msg)
+        except Exception:
+            pass
+
+
+class StreamToLogger:
+    def __init__(self, logger, level):
+        self.logger = logger
+        self.level = level
+        self._buffer = ""
+
+    def write(self, text):
+        if not text:
+            return
+        self._buffer += text
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            line = line.strip()
+            if line:
+                self.logger.log(self.level, line)
+
+    def flush(self):
+        if self._buffer.strip():
+            self.logger.log(self.level, self._buffer.strip())
+        self._buffer = ""
 
 
 class HssRadarWidget(QWidget):
@@ -65,6 +112,7 @@ class VideoThread(QThread):
     change_pixmap_signal = Signal(QImage) # Ekrana görüntü basma sinyali
     log_signal = Signal(str)              # Terminale log basma sinyali
     detection_signal = Signal(object)     # Tespit verisini UI'a iletir
+    qr_data_signal = Signal(str)          # QR verisini asenkron iletir
 
     def __init__(self):
         super().__init__()
@@ -72,6 +120,8 @@ class VideoThread(QThread):
         self.smoothed_target_center = None
         self.tracking_alpha = 0.25
         self.telemetry_data = {}
+        self.qr_detector = cv2.QRCodeDetector()
+        self.last_qr_data = ""
 
     def run(self):
         self.log_signal.emit("[SİSTEM] Video UDP alıcısı başlatılıyor (127.0.0.1:14550)...")
@@ -219,6 +269,12 @@ class VideoThread(QThread):
                     )
 
             if frame is not None:
+                qr_data, _points, _straight_qrcode = self.qr_detector.detectAndDecode(frame)
+                qr_data = (qr_data or "").strip()
+                if qr_data != self.last_qr_data:
+                    self.last_qr_data = qr_data
+                    self.qr_data_signal.emit(qr_data)
+
                 target_detected = False
                 target_center = None
 
@@ -365,6 +421,15 @@ class AquilaGCS(QMainWindow):
         self.server_online = False
         self.server_time_offset_ms = None
         self.last_control_sent = (None, None)
+        self.latest_qr_data = ""
+        self.competition_manager = None
+        self._qr_highlight_rows = set()
+        base_url = os.getenv("AQUILA_API_BASE_URL", "").strip()
+        if base_url:
+            try:
+                self.competition_manager = CompetitionManager(base_url=base_url, log=self.update_log)
+            except Exception as exc:
+                logging.getLogger("AquilaGCS").error("CompetitionManager init failed: %s", exc)
         self.hss_zones = [
             {"x": -0.55, "y": 0.45, "r": 0.08},
             {"x": 0.30, "y": -0.25, "r": 0.06},
@@ -474,6 +539,14 @@ class AquilaGCS(QMainWindow):
                 border: 1px solid #415a77;
                 border-radius: 10px;
                 font-size: 13px;
+            }
+            QTextEdit#telemetryLogView {
+                background-color: #020409;
+                color: #ffffff;
+                border: 1px solid #415a77;
+                border-radius: 10px;
+                font-family: Consolas, 'Courier New', monospace;
+                font-size: 12px;
             }
             QPushButton {
                 background-color: #415a77;
@@ -690,10 +763,13 @@ class AquilaGCS(QMainWindow):
         self.clock_label.setObjectName("clockLabel")
         self.gps_status_label = QLabel("GPS STATUS: FIXED")
         self.gps_status_label.setObjectName("statusLabel")
+        self.qr_status_label = QLabel("QR: Arama Devam Ediyor...")
+        self.qr_status_label.setObjectName("statusLabel")
         status_layout.addLayout(connection_layout)
         status_layout.addLayout(server_layout)
         status_layout.addWidget(self.clock_label, alignment=Qt.AlignRight)
         status_layout.addWidget(self.gps_status_label, alignment=Qt.AlignRight)
+        status_layout.addWidget(self.qr_status_label, alignment=Qt.AlignRight)
         header_layout.addLayout(status_layout)
 
         root_layout.addWidget(header)
@@ -820,6 +896,15 @@ class AquilaGCS(QMainWindow):
         self.video_label.setStyleSheet("border: 1px solid #8ecae6; border-radius: 10px; background-color: #0d1b2a; color: #e0e1dd; font-size: 20px;")
         self.video_label.setMinimumSize(700, 500)
         visor_layout.addWidget(self.video_label)
+        self.qr_toast_label = QLabel("", self.video_label)
+        self.qr_toast_label.setStyleSheet(
+            "background-color: rgba(0, 212, 132, 220); color: #102030; "
+            "border: 1px solid #4dffb8; border-radius: 8px; padding: 6px 10px; font-weight: 700;"
+        )
+        self.qr_toast_label.hide()
+        self.qr_toast_timer = QTimer(self)
+        self.qr_toast_timer.setSingleShot(True)
+        self.qr_toast_timer.timeout.connect(self.qr_toast_label.hide)
         self.server_time_label = QLabel("Sunucu Saati: --:--:--.---")
         self.server_time_label.setStyleSheet("color:#00d084; font-size:12px; font-weight:700; padding-left:6px;")
         visor_layout.addWidget(self.server_time_label, alignment=Qt.AlignLeft)
@@ -912,10 +997,38 @@ class AquilaGCS(QMainWindow):
         self.log_ekrani.setReadOnly(True)
         self.log_ekrani.setPlaceholderText("AQUILA log stream online...")
         self.log_ekrani.setMinimumHeight(160)
+        self.right_tabs = QTabWidget()
+        self.right_tabs.setMinimumHeight(280)
+
+        qr_tab = QWidget()
+        qr_layout = QVBoxLayout(qr_tab)
+        qr_layout.setContentsMargins(6, 6, 6, 6)
+        qr_layout.setSpacing(6)
+        self.qr_table = QTableWidget(0, 4)
+        self.qr_table.setHorizontalHeaderLabels(["Zaman Damgası", "Payload (Veri)", "İHA Konumu (Lat/Lon)", "Durum"])
+        self.qr_table.verticalHeader().setVisible(False)
+        self.qr_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.qr_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.qr_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.qr_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.qr_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.qr_table.setSelectionBehavior(QTableWidget.SelectRows)
+        qr_layout.addWidget(self.qr_table)
+
+        telemetry_tab = QWidget()
+        telemetry_layout = QVBoxLayout(telemetry_tab)
+        telemetry_layout.setContentsMargins(6, 6, 6, 6)
+        telemetry_layout.setSpacing(6)
         self.telemetry_log = QTextEdit()
+        self.telemetry_log.setObjectName("telemetryLogView")
         self.telemetry_log.setReadOnly(True)
         self.telemetry_log.setPlaceholderText("Telemetry uplink log...")
-        self.telemetry_log.setMinimumHeight(90)
+        telemetry_layout.addWidget(self.telemetry_log)
+
+        self.right_tabs.addTab(qr_tab, "QR OKUYUCU")
+        self.right_tabs.addTab(telemetry_tab, "TELEMETRİ LOG")
+        self.center_tabs.addTab(qr_tab, "QR OKUYUCU")
+        self.center_tabs.addTab(telemetry_tab, "TELEMETRİ LOG")
 
         enemy_group = QGroupBox("RAKİP İHA LİSTESİ")
         enemy_layout = QVBoxLayout(enemy_group)
@@ -938,7 +1051,6 @@ class AquilaGCS(QMainWindow):
         right_scroll_layout.addWidget(tactical_group)
         right_scroll_layout.addWidget(enemy_group)
         right_scroll_layout.addWidget(self.log_ekrani)
-        right_scroll_layout.addWidget(self.telemetry_log)
         right_scroll_layout.addStretch()
         right_layout.addWidget(right_scroll)
 
@@ -948,6 +1060,7 @@ class AquilaGCS(QMainWindow):
         self.thread.change_pixmap_signal.connect(self.update_image)
         self.thread.log_signal.connect(self.update_log)
         self.thread.detection_signal.connect(self.handle_detection_update)
+        self.thread.qr_data_signal.connect(self.handle_qr_data_update)
         self.thread.start()
 
         self.telemetry_thread = TelemetryThread()
@@ -968,10 +1081,28 @@ class AquilaGCS(QMainWindow):
         self.update_clock()
 
         self.set_connection_status(False)
+        self._setup_log_routing()
+
+    def _setup_log_routing(self):
+        self.ui_log_emitter = UiLogEmitter()
+        self.ui_log_emitter.log_signal.connect(self.append_telemetry_log_entry)
+        self.app_logger = logging.getLogger("TelemetryUploader")
+        self.app_logger.setLevel(logging.INFO)
+        self.app_logger.propagate = True
+        self.qt_log_handler = QtLogHandler(self.ui_log_emitter)
+        self.qt_log_handler.setLevel(logging.INFO)
+        logging.getLogger().addHandler(self.qt_log_handler)
+        if logging.getLogger().level > logging.INFO:
+            logging.getLogger().setLevel(logging.INFO)
+        self._stdout_original = sys.stdout
+        self._stderr_original = sys.stderr
+        sys.stdout = StreamToLogger(logging.getLogger("STDOUT"), logging.INFO)
+        sys.stderr = StreamToLogger(logging.getLogger("STDERR"), logging.ERROR)
 
     # İşçiden gelen görüntüyü ekrana basar
     def update_image(self, qt_img):
         self.video_label.setPixmap(QPixmap.fromImage(qt_img))
+        self._position_qr_toast()
 
     def toggle_arm(self):
         self.is_armed = not self.is_armed
@@ -1055,7 +1186,11 @@ class AquilaGCS(QMainWindow):
         self.server_time_label.setText(f"Sunucu Saati: {self.get_server_time_display()}")
 
     def update_telemetry_ui(self, telemetry_payload):
-        self.thread.telemetry_data = dict(telemetry_payload)
+        payload_with_qr = dict(telemetry_payload)
+        if self.latest_qr_data:
+            payload_with_qr["qr_data"] = self.latest_qr_data
+            payload_with_qr["qr_payload"] = self.latest_qr_data
+        self.thread.telemetry_data = payload_with_qr
         altitude = telemetry_payload.get("alt")
         airspeed = telemetry_payload.get("airspeed", telemetry_payload.get("speed"))
         heading = telemetry_payload.get("heading", telemetry_payload.get("yaw"))
@@ -1081,6 +1216,12 @@ class AquilaGCS(QMainWindow):
         self.dynamic_gps.setText("GPS: 3D Fix")
         if groundspeed is not None:
             self.dynamic_range.setText(f"Menzil: {int(groundspeed * 10)}m")
+
+        qr_data = payload_with_qr.get("qr_data", "").strip()
+        self.qr_status_label.setText(
+            f"QR: {qr_data}" if qr_data else "QR: Arama Devam Ediyor..."
+        )
+        self._update_competition_snapshot(payload_with_qr)
 
     def set_connection_status(self, is_connected):
         if is_connected:
@@ -1115,6 +1256,94 @@ class AquilaGCS(QMainWindow):
 
     def append_telemetry_success(self, message):
         self.telemetry_log.append(f'<span style="color:#00d084;">✔ {message}</span>')
+
+    def handle_qr_data_update(self, qr_data):
+        self.latest_qr_data = (qr_data or "").strip()
+        self.thread.telemetry_data["qr_data"] = self.latest_qr_data
+        self.thread.telemetry_data["qr_payload"] = self.latest_qr_data
+        self.qr_status_label.setText(
+            f"QR: {self.latest_qr_data}" if self.latest_qr_data else "QR: Arama Devam Ediyor..."
+        )
+        if self.latest_qr_data:
+            self._append_qr_row(self.latest_qr_data, "Gönderildi")
+            self._show_qr_toast(f"QR OKUNDU: {self.latest_qr_data}")
+
+    def append_telemetry_log_entry(self, line, level, raw_message):
+        level_upper = str(level).upper()
+        msg_lower = str(raw_message).lower()
+        color = "#ffffff"
+        if "api post ok" in msg_lower or "http 200" in msg_lower or "başarı" in msg_lower:
+            color = "#00d084"
+        elif level_upper in ("ERROR", "CRITICAL"):
+            color = "#ff4d4f"
+        self.telemetry_log.append(f'<span style="color:{color};">{line}</span>')
+
+    def _append_qr_row(self, payload, status):
+        telemetry = self.thread.telemetry_data or {}
+        lat = telemetry.get("lat", telemetry.get("enlem"))
+        lon = telemetry.get("lon", telemetry.get("boylam"))
+        if lat is None or lon is None:
+            konum = "N/A"
+        else:
+            konum = f"{float(lat):.6f} / {float(lon):.6f}"
+        timestamp = QTime.currentTime().toString("HH:mm:ss")
+        row = self.qr_table.rowCount()
+        self.qr_table.insertRow(row)
+        row_values = [timestamp, payload, konum, status]
+        for col_idx, value in enumerate(row_values):
+            item = QTableWidgetItem(str(value))
+            self.qr_table.setItem(row, col_idx, item)
+        self._highlight_qr_row(row)
+
+    def _highlight_qr_row(self, row):
+        highlight = QColor("#0f5132")
+        for col_idx in range(self.qr_table.columnCount()):
+            item = self.qr_table.item(row, col_idx)
+            if item is not None:
+                item.setBackground(highlight)
+        QTimer.singleShot(1800, lambda r=row: self._clear_qr_row_highlight(r))
+
+    def _clear_qr_row_highlight(self, row):
+        if row >= self.qr_table.rowCount():
+            return
+        transparent = QColor(0, 0, 0, 0)
+        for col_idx in range(self.qr_table.columnCount()):
+            item = self.qr_table.item(row, col_idx)
+            if item is not None:
+                item.setBackground(transparent)
+
+    def _show_qr_toast(self, text):
+        self.qr_toast_label.setText(text)
+        self.qr_toast_label.adjustSize()
+        self._position_qr_toast()
+        self.qr_toast_label.show()
+        self.qr_toast_label.raise_()
+        self.qr_toast_timer.start(2200)
+
+    def _position_qr_toast(self):
+        margin = 12
+        x = max(margin, self.video_label.width() - self.qr_toast_label.width() - margin)
+        y = margin
+        self.qr_toast_label.move(x, y)
+
+    def _update_competition_snapshot(self, payload):
+        if self.competition_manager is None:
+            return
+        try:
+            self.competition_manager.update_telemetry_snapshot(
+                enlem=float(payload.get("lat", payload.get("enlem", 0.0)) or 0.0),
+                boylam=float(payload.get("lon", payload.get("boylam", 0.0)) or 0.0),
+                irtifa=float(payload.get("alt", payload.get("irtifa", 0.0)) or 0.0),
+                dikilme=float(payload.get("pitch", 0.0) or 0.0),
+                yonelme=float(payload.get("yaw", payload.get("heading", 0.0)) or 0.0),
+                yatis=float(payload.get("roll", 0.0) or 0.0),
+                hiz=float(payload.get("speed", payload.get("airspeed", 0.0)) or 0.0),
+                batarya=float(payload.get("battery", 100.0) or 100.0),
+                kilitlenme=int(payload.get("locked", 0) or 0),
+                qr_payload=(payload.get("qr_payload", "") or "").strip(),
+            )
+        except Exception as exc:
+            logging.getLogger("AquilaGCS").error("Competition snapshot update failed: %s", exc)
 
     def handle_detection_update(self, detection_payload):
         if not self.ai_tracking_active:
@@ -1159,6 +1388,7 @@ class AquilaGCS(QMainWindow):
     # İşçiden gelen yazıları Terminale basar
     def update_log(self, text):
         self.log_ekrani.append(text)
+        logging.getLogger("AquilaGCS").info("%s", str(text))
         low = str(text).lower()
         if "api post ok" in low or "http 200" in low:
             self.set_server_status(True)
@@ -1167,6 +1397,15 @@ class AquilaGCS(QMainWindow):
             self.set_server_status(False)
 
     def closeEvent(self, event):
+        try:
+            sys.stdout = self._stdout_original
+            sys.stderr = self._stderr_original
+        except Exception:
+            pass
+        try:
+            logging.getLogger().removeHandler(self.qt_log_handler)
+        except Exception:
+            pass
         try:
             self.control_socket.close()
         except OSError:
