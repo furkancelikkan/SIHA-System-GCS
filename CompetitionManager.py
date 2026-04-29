@@ -90,12 +90,13 @@ def _utc_iso_ms_wall(dt: datetime) -> str:
 
 
 def _time_parts_utc(dt: datetime) -> Dict[str, int]:
-    """PDF formatı saat objesi: saat/dakika/saniye/milisaniye (UTC+0)."""
+    """PDF formatı saat objesi: gun/saat/dakika/saniye/milisaniye (UTC+0)."""
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     else:
         dt = dt.astimezone(timezone.utc)
     return {
+        "gun": dt.day,
         "saat": dt.hour,
         "dakika": dt.minute,
         "saniye": dt.second,
@@ -167,6 +168,8 @@ class CompetitionManager:
 
     _telemetry_thread: Optional[threading.Thread] = field(default=None, init=False)
     _stop_telemetry: threading.Event = field(default_factory=threading.Event, init=False)
+    _hss_thread: Optional[threading.Thread] = field(default=None, init=False)
+    _stop_hss: threading.Event = field(default_factory=threading.Event, init=False)
 
     def __post_init__(self) -> None:
         self._session = requests.Session()
@@ -521,7 +524,10 @@ class CompetitionManager:
         try:
             r = self._session.get(url, timeout=self.timeout_sec, verify=self.verify_tls)
         except requests.RequestException as exc:
-            self._emit_log(f"[CompetitionManager] HSS isteği başarısız: {exc}")
+            if "10061" in str(exc):
+                self._emit_log("[CompetitionManager] Sunucu Bekleniyor...")
+            else:
+                self._emit_log(f"[CompetitionManager] HSS isteği başarısız: {exc}")
             return []
 
         self._log_http(r, "GET /api/hss_koordinatlari")
@@ -547,9 +553,12 @@ class CompetitionManager:
 
         normalized: List[Dict[str, Any]] = []
         for row in rows:
-            enlem = row.get("hssEnlem", row.get("enlem", row.get("lat")))
-            boylam = row.get("hssBoylam", row.get("boylam", row.get("lon")))
-            yaricap = row.get("hssYaricap", row.get("yaricap", row.get("radius")))
+            try:
+                enlem = float(row.get("hssEnlem", row.get("enlem", row.get("lat"))))
+                boylam = float(row.get("hssBoylam", row.get("boylam", row.get("lon"))))
+                yaricap = float(row.get("hssYaricap", row.get("yaricap", row.get("radius"))))
+            except (TypeError, ValueError):
+                continue
             normalized.append(
                 {
                     "id": row.get("id"),
@@ -559,5 +568,59 @@ class CompetitionManager:
                     "raw": row,
                 }
             )
-        self._emit_log(f"[CompetitionManager] HSS koordinatları alındı: {len(normalized)} bölge.")
+        if not normalized:
+            self._emit_log("[CompetitionManager] HSS Pasif (hakem duyurusu bekleniyor).")
+        else:
+            self._emit_log(f"[CompetitionManager] HSS koordinatları alındı: {len(normalized)} bölge.")
         return normalized
+
+    def _hss_poll_loop(
+        self,
+        interval_sec: float,
+        on_update: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        poll_interval = max(0.25, float(interval_sec))
+        next_tick = time.monotonic()
+        while not self._stop_hss.is_set():
+            if on_status is not None:
+                try:
+                    on_status("HSS Verileri Senkronize Ediliyor...")
+                except Exception:
+                    pass
+            zones = self.get_hss_koordinatlari()
+            if on_update is not None:
+                try:
+                    on_update(zones)
+                except Exception as exc:
+                    self._emit_log(f"[CompetitionManager] HSS callback hatası: {exc}")
+            next_tick += poll_interval
+            delay = max(0.0, next_tick - time.monotonic())
+            if self._stop_hss.wait(timeout=delay):
+                break
+
+    def start_hss_koordinat_polling(
+        self,
+        interval_sec: float = 1.0,
+        on_update: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        if self._hss_thread and self._hss_thread.is_alive():
+            self._emit_log("[CompetitionManager] HSS polling zaten çalışıyor.")
+            return
+        self._stop_hss.clear()
+        self._hss_thread = threading.Thread(
+            target=self._hss_poll_loop,
+            args=(interval_sec, on_update, on_status),
+            name="CompetitionHssPolling",
+            daemon=True,
+        )
+        self._hss_thread.start()
+        self._emit_log(f"[CompetitionManager] HSS polling başlatıldı ({max(0.25, float(interval_sec)):.2f} sn).")
+
+    def stop_hss_koordinat_polling(self) -> None:
+        self._stop_hss.set()
+        if self._hss_thread:
+            self._hss_thread.join(timeout=self.timeout_sec + 2.0)
+            self._hss_thread = None
+        self._emit_log("[CompetitionManager] HSS polling durduruldu.")

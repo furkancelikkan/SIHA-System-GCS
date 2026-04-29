@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aquila Tactical Map</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <style>
+    html, body, #map { height: 100%; width: 100%; margin: 0; background: #0d1b2a; }
+    .mode-tag {
+      background: rgba(20, 40, 70, 0.92);
+      color: #8ecae6;
+      border: 1px solid #8ecae6;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script>
+    const map = L.map("map", { zoomControl: true });
+    const tile = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(map);
+
+    let bridge = null;
+    let geofenceRect = null;
+    let geofenceBounds = null;
+    let aircraftMarker = null;
+    let modeMarker = null;
+    let routePolyline = L.polyline([], { color: "#b5179e", weight: 3 }).addTo(map);
+    map.createPane("hssPane");
+    const hssPane = map.getPane("hssPane");
+    hssPane.style.zIndex = 430;
+    let hssLayer = L.layerGroup().addTo(map);
+    let waypointLayer = L.layerGroup().addTo(map);
+    const routePoints = [];
+
+    function updateHssClipMask() {
+      if (!geofenceBounds || !hssPane) return;
+      const nw = map.latLngToContainerPoint(geofenceBounds.getNorthWest());
+      const se = map.latLngToContainerPoint(geofenceBounds.getSouthEast());
+      const left = Math.min(nw.x, se.x);
+      const right = Math.max(nw.x, se.x);
+      const top = Math.min(nw.y, se.y);
+      const bottom = Math.max(nw.y, se.y);
+      hssPane.style.clipPath = `polygon(${left}px ${top}px, ${right}px ${top}px, ${right}px ${bottom}px, ${left}px ${bottom}px)`;
+    }
+
+    function drawHSS(lat, lon, radius) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(radius)) return;
+      const circle = L.circle([lat, lon], {
+        pane: "hssPane",
+        radius: Math.max(0, radius),
+        color: "#ff4d4f",
+        weight: 2,
+        fillColor: "#ff0000",
+        fillOpacity: 0.3,
+      });
+      hssLayer.addLayer(circle);
+    }
+    window.drawHSS = drawHSS;
+
+    function setGeofence(minLat, maxLat, minLon, maxLon) {
+      geofenceBounds = L.latLngBounds([[minLat, minLon], [maxLat, maxLon]]);
+      if (geofenceRect) map.removeLayer(geofenceRect);
+      geofenceRect = L.rectangle(geofenceBounds, { color: "#ff0000", weight: 3, fill: false }).addTo(map);
+      map.fitBounds(geofenceBounds.pad(0.2));
+      updateHssClipMask();
+    }
+
+    function updateTelemetry(lat, lon, heading, mode) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      routePoints.push([lat, lon]);
+      if (routePoints.length > 400) routePoints.shift();
+      routePolyline.setLatLngs(routePoints);
+
+      if (!aircraftMarker) {
+        aircraftMarker = L.circleMarker([lat, lon], {
+          radius: 7, color: "#ff4d4f", weight: 2, fillColor: "#ff4d4f", fillOpacity: 1.0,
+        }).addTo(map);
+      } else {
+        aircraftMarker.setLatLng([lat, lon]);
+      }
+      if (modeMarker) map.removeLayer(modeMarker);
+      if (mode) {
+        modeMarker = L.marker([lat, lon], {
+          interactive: false,
+          icon: L.divIcon({ className: "mode-tag", html: mode, iconSize: null }),
+        }).addTo(map);
+      }
+    }
+
+    function updateHss(raw) {
+      hssLayer.clearLayers();
+      let rows = [];
+      try { rows = JSON.parse(raw || "[]"); } catch (_e) { rows = []; }
+      rows.forEach((z) => {
+        const lat = parseFloat(z.hssEnlem ?? z.enlem);
+        const lon = parseFloat(z.hssBoylam ?? z.boylam);
+        const radius = parseFloat(z.hssYaricap);
+        drawHSS(lat, lon, radius);
+      });
+    }
+
+    function updateWaypoints(raw) {
+      waypointLayer.clearLayers();
+      let rows = [];
+      try { rows = JSON.parse(raw || "[]"); } catch (_e) { rows = []; }
+      const latlngs = [];
+      rows.forEach((wp, idx) => {
+        const lat = parseFloat(wp.lat);
+        const lon = parseFloat(wp.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        latlngs.push([lat, lon]);
+        L.circleMarker([lat, lon], {
+          radius: 6, color: "#ffd166", weight: 2, fillColor: "#ffd166", fillOpacity: 0.4,
+        }).bindTooltip(`WP${idx + 1}`, { permanent: true, direction: "right" }).addTo(waypointLayer);
+      });
+      if (latlngs.length >= 2) {
+        L.polyline(latlngs, { color: "#ffd166", weight: 2, dashArray: "6,6" }).addTo(waypointLayer);
+      }
+    }
+
+    new QWebChannel(qt.webChannelTransport, (channel) => {
+      bridge = channel.objects.bridge;
+      bridge.geofenceChanged.connect((minLat, maxLat, minLon, maxLon) => setGeofence(minLat, maxLat, minLon, maxLon));
+      bridge.telemetryChanged.connect((lat, lon, heading, mode) => updateTelemetry(lat, lon, heading, mode));
+      bridge.hssChanged.connect((raw) => updateHss(raw));
+      bridge.waypointChanged.connect((raw) => updateWaypoints(raw));
+      if (bridge.jsLog) bridge.jsLog("Leaflet + QWebChannel hazir");
+    });
+    map.on("zoom move resize", updateHssClipMask);
+  </script>
+</body>
+</html>
