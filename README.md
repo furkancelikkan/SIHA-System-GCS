@@ -1,15 +1,32 @@
-# 🦅 Aquila: Otonom İHA Hedef Tespit ve SITL Simülasyonu
+![Build Status](https://img.shields.io/github/actions/workflow/status/KullaniciAdin/RepoAdin/main.yml?branch=main)
+![Tests](https://img.shields.io/badge/tests-10%2F10%20passed-brightgreen)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)
+![Architecture](https://img.shields.io/badge/architecture-modular-orange)
 
-Bu proje, otonom insansız hava araçları için geliştirilmiş bir **Kapalı Çevrim (Software-In-The-Loop)** otonom kilitlenme ve takip sistemidir.
 
-## 🚀 Sistem Mimarisi
-* **Görüntü İşleme:** YOLOv11 (Özel sınıflandırma ve %5 alan kuralı ile "ENEMY_UAV" tespiti)
-* **Karar Mekanizması (State Machine):** SEARCH, LOCKING, LOCKED ve RTL modları (4 saniyelik kilitlenme süresi).
-* **Fiziksel Simülasyon:** Unity 3D (Aerodinamik hareket ve otonom gimbal/kamera takibi).
-* **Haberleşme:** Asenkron UDP Socket haberleşmesi ve MAVLink telemetri altyapısı.
 
-## ⚙️ Nasıl Çalışır?
-1. Unity 3D, simülasyon ortamındaki kamera görüntüsünü UDP üzerinden Python'a (Yer İstasyonu) basar.
-2. Python, gelen ham veriyi OpenCV ile çözer ve YOLOv11 modeliyle hedef taraması yapar.
-3. Hedef bulunduğunda PID kontrolcüsü devreye girer ve hedefi vizörde tutmak için hesaplanan yönelim (Yaw/Pitch) komutlarını tekrar Unity'deki Gimbal'a gönderir.
-4. Kilitlenme başarılı olduğunda yarışma/komuta sunucusuna JSON formatında POST isteği atılır.
+AQUILA Tactical Suite - GCS Framework
+AQUILA, Savaşan İHA operasyonları için geliştirilmiş, yüksek güvenilirlikli ve modüler mimariye sahip bir Yer Kontrol İstasyonu (YKİ) yazılımıdır. Proje, sadece bir arayüz olmanın ötesinde; otonom karar destek mekanizmaları ve gelişmiş test altyapısı ile donatılmış bir harekat merkezidir.
+
+🛠 Mühendislik Disiplini ve Mimari
+Proje, modern yazılım mühendisliği prensipleri doğrultusunda Modüler Mimari (Separation of Concerns) esasıyla yeniden yapılandırılmıştır:
+
+Logic Layer: Navigasyon ve HSS sakınma algoritmaları, UI katmanından tamamen izole edilerek "Saf Python" (Pure Logic) olarak geliştirilmiştir.
+
+Offline-Ready GIS: Harita katmanı (Leaflet), saha operasyonlarındaki internet kısıtları göz önüne alınarak tamamen yerelleştirilmiş (vendor-specific) ve çevrimdışı çalışmaya uygun hale getirilmiştir.
+
+Configuration Management: Tüm sistem parametreleri merkezi bir config.py ve ortam değişkenleri (Environment Variables) üzerinden yönetilmektedir.
+
+🛡 Güvenlik ve Kararlılık (Fail-Safe)
+Unit Testing: Kritik yol planlama ve MAVLink veri paketleme algoritmaları, Pytest altyapısı ile farklı uç senaryolar (Edge Cases) altında test edilmektedir. (Guncel: 10/10 Başarılı Test).
+
+MAVLink Mocking: Geliştirme süreçleri, fiziksel donanıma ihtiyaç duymadan MAVLink haberleşmesini simüle eden gelişmiş bir Mocking katmanı ile yürütülmektedir.
+
+Thread Resilience: Telemetri ve video işleme süreçleri, birbirinden bağımsız iş parçacıklarında (Multi-threading) fail-safe mekanizmaları ile korunarak sistem kilitlenmelerinin önüne geçilmiştir.
+
+🤖 CI/CD Hattı ve Kalite Standartları
+GitHub Actions: Her "push" ve "pull request" işleminde otomatik test ve linting süreçleri çalıştırılmaktadır.
+
+Statik Analiz: Kod kalitesi; Ruff (linting/formatting) ve Mypy (static type checking) araçları ile endüstriyel standartlarda tutulmaktadır.
+
+Automated Logging: Sistemdeki tüm kritik olaylar, hata analizi için zaman damgalı ve rotasyonlu log dosyaları ile kayıt altına alınmaktadır.
