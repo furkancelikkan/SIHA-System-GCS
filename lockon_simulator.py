@@ -6,9 +6,9 @@ import cv2
 
 
 class LockState(Enum):
-    SEARCH = auto()      # ARAMA
-    LOCKING = auto()     # KILITLENIYOR
-    LOCKED = auto()      # BASARILI (anlik event)
+    SEARCH = auto()  # ARAMA
+    LOCKING = auto()  # KILITLENIYOR
+    LOCKED = auto()  # BASARILI (anlik event)
 
 
 class DummyTarget:
@@ -96,7 +96,6 @@ def main() -> None:
     frame_h, frame_w = frame.shape[:2]
     frame_area = frame_w * frame_h
     min_valid_ratio = 0.05  # %5 alan kurali
-    min_valid_area = frame_area * min_valid_ratio
 
     lock_required_sec = 4.0
     grace_sec = 0.2
@@ -192,9 +191,15 @@ def main() -> None:
 
         cv2.putText(frame, state_text, (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
         cv2.putText(frame, area_text, (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
-        cv2.putText(frame, elapsed_text, (20, 105), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
-        cv2.putText(frame, grace_text, (20, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
-        cv2.putText(frame, pulse_text, (20, 175), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+        cv2.putText(
+            frame, elapsed_text, (20, 105), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2
+        )
+        cv2.putText(
+            frame, grace_text, (20, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2
+        )
+        cv2.putText(
+            frame, pulse_text, (20, 175), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2
+        )
 
         cv2.imshow(window_name, frame)
         key = cv2.waitKey(1) & 0xFF

@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import Tuple
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -11,7 +10,7 @@ def compute_normalized_error(
     target_cy: float,
     frame_w: int,
     frame_h: int,
-) -> Tuple[float, float]:
+) -> tuple[float, float]:
     """
     Hedef merkezini ekran merkezine gore normalize eder.
     Donus araligi: ex, ey -> [-1.0, 1.0]
@@ -33,7 +32,7 @@ class ProportionalController:
     kp_pitch: float = 80.0
     max_cmd: int = 100
 
-    def compute_commands(self, ex: float, ey: float) -> Tuple[int, int]:
+    def compute_commands(self, ex: float, ey: float) -> tuple[int, int]:
         """
         ex (+): hedef sagda -> yaw(+)
         ey (+): hedef asagida -> pitch(-) ile yukari duzeltme

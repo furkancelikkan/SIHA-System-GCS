@@ -1,7 +1,7 @@
 import random
 import threading
 import time
-from typing import Optional
+from typing import Any
 
 from pymavlink import mavutil
 
@@ -42,7 +42,7 @@ class MavlinkListener(threading.Thread):
             return
         getattr(self._logger, level)(msg, *args)
 
-    def _try_connect(self) -> Optional[object]:
+    def _try_connect(self) -> Any:
         try:
             master = mavutil.mavlink_connection(self._connection, baud=self._baud)
             master.wait_heartbeat(timeout=self._connect_timeout_sec)
@@ -84,48 +84,60 @@ class MavlinkListener(threading.Thread):
 
     def run(self) -> None:
         self._log("info", "MAVLink listener thread başladı.")
-        master: Optional[object] = None
+        master: Any = None
         next_connect_mono = 0.0
         next_sim_mono = 0.0
 
         while not self._stop_event.is_set():
-            now = time.monotonic()
+            try:
+                now = time.monotonic()
 
-            if self._simulation_mode:
-                if now >= next_sim_mono:
-                    next_sim_mono = now + 1.0
-                    self._emit_simulated()
-                self._stop_event.wait(timeout=0.05)
-                continue
-
-            if master is None:
-                if now >= next_connect_mono:
-                    next_connect_mono = now + self._reconnect_sec
-                    master = self._try_connect()
-
-                if master is None:
+                if self._simulation_mode:
                     if now >= next_sim_mono:
                         next_sim_mono = now + 1.0
                         self._emit_simulated()
                     self._stop_event.wait(timeout=0.05)
                     continue
 
-            try:
-                msg = master.recv_match(
-                    type=["HEARTBEAT", "VFR_HUD"],
-                    blocking=True,
-                    timeout=0.25,
-                )
-                if msg is not None:
-                    self._handle_msg(msg)
-            except Exception as exc:
-                self._log("warning", "MAVLink listener: okuma hatası, yeniden bağlanılacak: %s", exc)
+                if master is None:
+                    if now >= next_connect_mono:
+                        next_connect_mono = now + self._reconnect_sec
+                        master = self._try_connect()
+
+                    if master is None:
+                        if now >= next_sim_mono:
+                            next_sim_mono = now + 1.0
+                            self._emit_simulated()
+                        self._stop_event.wait(timeout=0.05)
+                        continue
+
                 try:
-                    master.close()
-                except Exception:
-                    pass
-                master = None
-                next_connect_mono = time.monotonic() + min(2.0, self._reconnect_sec)
+                    msg = master.recv_match(
+                        type=["HEARTBEAT", "VFR_HUD"],
+                        blocking=True,
+                        timeout=0.25,
+                    )
+                    if msg is not None:
+                        self._handle_msg(msg)
+                except Exception as exc:
+                    self._log(
+                        "warning", "MAVLink listener: okuma hatası, yeniden bağlanılacak: %s", exc
+                    )
+                    try:
+                        master.close()
+                    except Exception:
+                        pass
+                    master = None
+                    next_connect_mono = time.monotonic() + min(2.0, self._reconnect_sec)
+
+            except Exception as exc:
+                if self._logger is not None:
+                    self._logger.exception(
+                        "MAVLink listener: beklenmeyen hata (dongu surer): %s", exc
+                    )
+                else:
+                    self._log("warning", "MAVLink listener: beklenmeyen hata: %s", exc)
+                self._stop_event.wait(timeout=0.15)
 
         if master is not None:
             try:

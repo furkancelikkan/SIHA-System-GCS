@@ -2,8 +2,8 @@ import json
 import queue
 import threading
 import time
-from datetime import datetime, timezone
-from typing import Dict, Any
+from datetime import UTC, datetime
+from typing import Any
 
 import requests
 
@@ -11,12 +11,12 @@ LOCK_SUCCESS_POST_URL = "https://httpbin.org/post"
 
 
 def _utc_hhmmss_ms_now() -> str:
-    dt = datetime.now(timezone.utc)
+    dt = datetime.now(UTC)
     return dt.strftime("%H:%M:%S.") + f"{dt.microsecond // 1000:03d}"
 
 
-def _gps_saati_obj_now() -> Dict[str, int]:
-    dt = datetime.now(timezone.utc)
+def _gps_saati_obj_now() -> dict[str, int]:
+    dt = datetime.now(UTC)
     return {
         "saat": dt.hour,
         "dakika": dt.minute,
@@ -26,7 +26,7 @@ def _gps_saati_obj_now() -> Dict[str, int]:
 
 
 def post_lock_success_packet(
-    state_snapshot: Dict[str, Any],
+    state_snapshot: dict[str, Any],
     box_x: int,
     box_y: int,
     box_w: int,
@@ -57,7 +57,7 @@ def post_lock_success_packet(
 
 
 def post_lock_ended_packet(
-    state_snapshot: Dict[str, Any],
+    state_snapshot: dict[str, Any],
     lock_started_wall: float,
     lock_ended_wall: float,
     timeout_sec: float = 5.0,
@@ -72,17 +72,17 @@ def post_lock_ended_packet(
         "baslangic_zamani_ms": int(lock_started_wall * 1000),
         "bitis_zamani_ms": int(lock_ended_wall * 1000),
         "kilitlenmeBitisZamani": {
-            "saat": datetime.fromtimestamp(lock_ended_wall, tz=timezone.utc).hour,
-            "dakika": datetime.fromtimestamp(lock_ended_wall, tz=timezone.utc).minute,
-            "saniye": datetime.fromtimestamp(lock_ended_wall, tz=timezone.utc).second,
+            "saat": datetime.fromtimestamp(lock_ended_wall, tz=UTC).hour,
+            "dakika": datetime.fromtimestamp(lock_ended_wall, tz=UTC).minute,
+            "saniye": datetime.fromtimestamp(lock_ended_wall, tz=UTC).second,
             "milisaniye": int((lock_ended_wall * 1000) % 1000),
         },
         "otonom_kilitlenme": 1,
         "Kilitlenme_Durumu": 0,
-            "iha_enlem": 41.0,
-            "iha_boylam": 29.0,
-            "iha_irtifa": telemetry.get("alt_m"),
-            "iha_hiz": telemetry.get("airspeed_mps"),
+        "iha_enlem": 41.0,
+        "iha_boylam": 29.0,
+        "iha_irtifa": telemetry.get("alt_m"),
+        "iha_hiz": telemetry.get("airspeed_mps"),
     }
     response = requests.post(LOCK_SUCCESS_POST_URL, json=payload, timeout=timeout_sec)
     if response.status_code == 200:
@@ -99,7 +99,7 @@ class TelemetryUploader(threading.Thread):
 
     def __init__(
         self,
-        state_queue: "queue.Queue[Dict[str, Any]]",
+        state_queue: "queue.Queue[dict[str, Any]]",
         stop_event: threading.Event,
         api_url: str,
         api_token: str,
@@ -117,7 +117,7 @@ class TelemetryUploader(threading.Thread):
         self.timeout_sec = timeout_sec
         self.logger = logger
         self.uav_id = uav_id
-        self._latest_state: Dict[str, Any] = {}
+        self._latest_state: dict[str, Any] = {}
         # Yarışma kuralı: telemetri frekansı 1–2 Hz.
         self.period_sec = max(0.5, min(1.0, float(self.period_sec)))
 
@@ -128,7 +128,7 @@ class TelemetryUploader(threading.Thread):
             except queue.Empty:
                 break
 
-    def _build_payload(self) -> Dict[str, Any]:
+    def _build_payload(self) -> dict[str, Any]:
         telemetry = self._latest_state.get("telemetry", {})
         return {
             "takim_numarasi": 1,
@@ -150,7 +150,7 @@ class TelemetryUploader(threading.Thread):
             "uav_id": self.uav_id,
         }
 
-    def _post(self, payload: Dict[str, Any]) -> None:
+    def _post(self, payload: dict[str, Any]) -> None:
         headers = {
             "Authorization": f"Bearer {self.api_token}",
             "Content-Type": "application/json",
@@ -168,15 +168,18 @@ class TelemetryUploader(threading.Thread):
         next_tick = time.monotonic()
 
         while not self.stop_event.is_set():
-            self._drain_queue_keep_latest()
+            try:
+                self._drain_queue_keep_latest()
 
-            if self._latest_state:
-                payload = self._build_payload()
-                try:
-                    self._post(payload)
-                    self.logger.info("API POST OK | t=%s", payload.get("timestamp_utc"))
-                except requests.RequestException as exc:
-                    self.logger.warning("API POST failed: %s", exc)
+                if self._latest_state:
+                    payload = self._build_payload()
+                    try:
+                        self._post(payload)
+                        self.logger.info("API POST OK | t=%s", payload.get("timestamp_utc"))
+                    except requests.RequestException as exc:
+                        self.logger.warning("API POST failed: %s", exc)
+            except Exception as exc:
+                self.logger.exception("Telemetry uploader: beklenmeyen hata (dongu surer): %s", exc)
 
             next_tick += self.period_sec
             sleep_s = max(0.0, next_tick - time.monotonic())

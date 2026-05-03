@@ -13,8 +13,8 @@ from config import Config
 from control_mapper import ProportionalController, compute_normalized_error
 from logger import setup_logger
 from main_logic import (
-    LockOnFsm,
     LockFsmConfig,
+    LockOnFsm,
     LockState,
     hud_style_for_state,
     update_shared_lock_telemetry,
@@ -111,7 +111,7 @@ def main():
     shared_state = SharedState()
 
     stop_event = threading.Event()
-    state_queue: "queue.Queue[dict]" = queue.Queue(maxsize=1)
+    state_queue: queue.Queue[dict] = queue.Queue(maxsize=1)
 
     def _handle_shutdown(signum, frame):
         logger.info("Shutdown signal received: %s", signum)
@@ -214,7 +214,7 @@ def main():
                 data, _addr = video_sock.recvfrom(65536)
                 if data:
                     frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
-            except socket.timeout:
+            except TimeoutError:
                 pass
             except OSError:
                 if stop_event.is_set():
@@ -236,37 +236,42 @@ def main():
             frame_counter += 1
             if run_inference:
                 detected = False
-                yolo_results = model(frame, verbose=False)
-                if yolo_results:
-                    result = yolo_results[0]
-                    names = result.names or {}
-                    boxes = result.boxes
-                    if boxes is not None and boxes.conf is not None and boxes.cls is not None:
-                        best_conf = -1.0
-                        best_coords = None
-                        for i in range(len(boxes)):
-                            cls_id = int(boxes.cls[i].item())
-                            # COCO id + etiket: özel ağırlıklarda sınıf kaymasına karşı çift doğrulama.
-                            cls_label = names.get(cls_id)
-                            if cls_id != coco_airplane_class_id or cls_label != "airplane":
-                                continue
-                            conf = float(boxes.conf[i].item())
-                            if conf > best_conf:
-                                xyxy = boxes.xyxy[i].tolist()
-                                best_conf = conf
-                                best_coords = xyxy
-                        if best_coords is not None:
-                            x1_det, y1_det, x2_det, y2_det = best_coords
-                            x1_det = max(0, min(int(round(x1_det)), frame_w - 1))
-                            y1_det = max(0, min(int(round(y1_det)), frame_h - 1))
-                            x2_det = max(0, min(int(round(x2_det)), frame_w - 1))
-                            y2_det = max(0, min(int(round(y2_det)), frame_h - 1))
-                            if x2_det > x1_det and y2_det > y1_det:
-                                box_x = x1_det
-                                box_y = y1_det
-                                box_w = x2_det - x1_det
-                                box_h = y2_det - y1_det
-                                detected = True
+                try:
+                    yolo_results = model(frame, verbose=False)
+                    if yolo_results:
+                        result = yolo_results[0]
+                        names = result.names or {}
+                        boxes = result.boxes
+                        if boxes is not None and boxes.conf is not None and boxes.cls is not None:
+                            best_conf = -1.0
+                            best_coords = None
+                            for i in range(len(boxes)):
+                                cls_id = int(boxes.cls[i].item())
+                                # COCO id + etiket: özel ağırlıklarda sınıf kaymasına karşı çift doğrulama.
+                                cls_label = names.get(cls_id)
+                                if cls_id != coco_airplane_class_id or cls_label != "airplane":
+                                    continue
+                                conf = float(boxes.conf[i].item())
+                                if conf > best_conf:
+                                    xyxy = boxes.xyxy[i].tolist()
+                                    best_conf = conf
+                                    best_coords = xyxy
+                            if best_coords is not None:
+                                x1_det, y1_det, x2_det, y2_det = best_coords
+                                x1_det = max(0, min(int(round(x1_det)), frame_w - 1))
+                                y1_det = max(0, min(int(round(y1_det)), frame_h - 1))
+                                x2_det = max(0, min(int(round(x2_det)), frame_w - 1))
+                                y2_det = max(0, min(int(round(y2_det)), frame_h - 1))
+                                if x2_det > x1_det and y2_det > y1_det:
+                                    box_x = x1_det
+                                    box_y = y1_det
+                                    box_w = x2_det - x1_det
+                                    box_h = y2_det - y1_det
+                                    detected = True
+                except Exception:
+                    logger.exception(
+                        "YOLO / hedef kutusu isleme hatasi; bu karede hedef yok sayildi."
+                    )
                 # Inference karesinde hedef bulunamazsa hedefi kayip say;
                 # state machine bu karede tolerans surecini dogal olarak baslatir.
                 if not detected:
@@ -284,8 +289,6 @@ def main():
 
             target_area = max(0, x2 - x1) * max(0, y2 - y1)
             target_ratio = (target_area / frame_area) if frame_area > 0 else 0.0
-            target_valid = track_ok and (target_ratio >= min_valid_ratio)
-
             ex, ey = compute_normalized_error(
                 target_cx=(x1 + x2) / 2.0,
                 target_cy=(y1 + y2) / 2.0,
@@ -361,7 +364,9 @@ def main():
                     cv2.LINE_AA,
                 )
 
-            cv2.putText(frame, f"FPS: {fps:.1f}", (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            cv2.putText(
+                frame, f"FPS: {fps:.1f}", (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2
+            )
             _bc, _bt, state_banner = hud_style_for_state(display_state)
             cv2.putText(
                 frame,
@@ -383,9 +388,33 @@ def main():
                     3,
                     cv2.LINE_AA,
                 )
-            cv2.putText(frame, f"Area ratio: %{target_ratio * 100:.2f}", (20, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-            cv2.putText(frame, f"ex={ex:.2f}, ey={ey:.2f}", (20, 130), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-            cv2.putText(frame, f"yaw={cmd.yaw_cmd}, pitch={cmd.pitch_cmd}", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+            cv2.putText(
+                frame,
+                f"Area ratio: %{target_ratio * 100:.2f}",
+                (20, 100),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (255, 255, 255),
+                2,
+            )
+            cv2.putText(
+                frame,
+                f"ex={ex:.2f}, ey={ey:.2f}",
+                (20, 130),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (255, 255, 255),
+                2,
+            )
+            cv2.putText(
+                frame,
+                f"yaw={cmd.yaw_cmd}, pitch={cmd.pitch_cmd}",
+                (20, 160),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (255, 255, 255),
+                2,
+            )
             cv2.putText(
                 frame,
                 "YOLO target: airplane (COCO class 4) -> track as ENEMY_UAV",

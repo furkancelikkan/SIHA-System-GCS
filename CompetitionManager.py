@@ -15,9 +15,10 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Union
+from datetime import UTC, datetime
+from typing import Any
 
 import requests
 
@@ -83,18 +84,18 @@ LogFn = Callable[[str], None]
 def _utc_iso_ms_wall(dt: datetime) -> str:
     """UTC ISO-8601, milisaniye üç hane (özet metin)."""
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     else:
-        dt = dt.astimezone(timezone.utc)
+        dt = dt.astimezone(UTC)
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
 
 
-def _time_parts_utc(dt: datetime) -> Dict[str, int]:
+def _time_parts_utc(dt: datetime) -> dict[str, int]:
     """PDF formatı saat objesi: gun/saat/dakika/saniye/milisaniye (UTC+0)."""
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     else:
-        dt = dt.astimezone(timezone.utc)
+        dt = dt.astimezone(UTC)
     return {
         "gun": dt.day,
         "saat": dt.hour,
@@ -116,7 +117,7 @@ def _walk_json_values(obj: Any) -> Iterator[Any]:
         yield obj
 
 
-def _extract_unix_ms_from_payload(data: Any) -> Optional[int]:
+def _extract_unix_ms_from_payload(data: Any) -> int | None:
     """JSON yanıtından Unix epoch (ms) tamsayısı çıkarmaya çalış."""
     if isinstance(data, (int, float)) and not isinstance(data, bool):
         v = int(data)
@@ -133,7 +134,7 @@ def _extract_unix_ms_from_payload(data: Any) -> Optional[int]:
                 s = s[:-1] + "+00:00"
             dt = datetime.fromisoformat(s)
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=UTC)
             return int(dt.timestamp() * 1000)
         except ValueError:
             return None
@@ -153,22 +154,22 @@ class CompetitionManager:
     log: LogFn
     timeout_sec: float = 10.0
     verify_tls: bool = True
-    takim_numarasi: Optional[int] = None
+    takim_numarasi: int | None = None
     iha_otonom: int = 1
     telemetry_rate_hz: float = 1.0
     hiz_multiplier: float = 1.0
     """PDF ``IHA_hiz`` için birim çarpanı (ör. m/s → km/h ise ``3.6``)."""
 
     _session: requests.Session = field(init=False, repr=False)
-    _token: Optional[str] = field(default=None, init=False)
+    _token: str | None = field(default=None, init=False)
     _server_offset_ms: float = field(default=0.0, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
-    _telemetry_values: Dict[str, Any] = field(default_factory=dict, init=False)
-    _last_lock_end_ms: Optional[int] = field(default=None, init=False)
+    _telemetry_values: dict[str, Any] = field(default_factory=dict, init=False)
+    _last_lock_end_ms: int | None = field(default=None, init=False)
 
-    _telemetry_thread: Optional[threading.Thread] = field(default=None, init=False)
+    _telemetry_thread: threading.Thread | None = field(default=None, init=False)
     _stop_telemetry: threading.Event = field(default_factory=threading.Event, init=False)
-    _hss_thread: Optional[threading.Thread] = field(default=None, init=False)
+    _hss_thread: threading.Thread | None = field(default=None, init=False)
     _stop_hss: threading.Event = field(default_factory=threading.Event, init=False)
 
     def __post_init__(self) -> None:
@@ -203,17 +204,29 @@ class CompetitionManager:
         if code == 200:
             self._emit_log(f"[CompetitionManager] {context} → HTTP {code} {text}")
         elif code == 204:
-            self._emit_log(f"[CompetitionManager] {context} → HTTP 204 (Format hatası) {text} | {snippet}")
+            self._emit_log(
+                f"[CompetitionManager] {context} → HTTP 204 (Format hatası) {text} | {snippet}"
+            )
         elif code == 400:
-            self._emit_log(f"[CompetitionManager] {context} → HTTP 400 (Bad Request) {text} | {snippet}")
+            self._emit_log(
+                f"[CompetitionManager] {context} → HTTP 400 (Bad Request) {text} | {snippet}"
+            )
         elif code == 401:
-            self._emit_log(f"[CompetitionManager] {context} → HTTP 401 (Unauthorized) {text} | {snippet}")
+            self._emit_log(
+                f"[CompetitionManager] {context} → HTTP 401 (Unauthorized) {text} | {snippet}"
+            )
         elif code == 403:
-            self._emit_log(f"[CompetitionManager] {context} → HTTP 403 (Forbidden) {text} | {snippet}")
+            self._emit_log(
+                f"[CompetitionManager] {context} → HTTP 403 (Forbidden) {text} | {snippet}"
+            )
         elif code == 404:
-            self._emit_log(f"[CompetitionManager] {context} → HTTP 404 (Not Found) {text} | {snippet}")
+            self._emit_log(
+                f"[CompetitionManager] {context} → HTTP 404 (Not Found) {text} | {snippet}"
+            )
         elif code >= 500:
-            self._emit_log(f"[CompetitionManager] {context} → HTTP {code} (Sunucu hatası) {text} | {snippet}")
+            self._emit_log(
+                f"[CompetitionManager] {context} → HTTP {code} (Sunucu hatası) {text} | {snippet}"
+            )
         else:
             self._emit_log(f"[CompetitionManager] {context} → HTTP {code} {text} | {snippet}")
 
@@ -272,10 +285,12 @@ class CompetitionManager:
                     self.takim_numarasi = int(team)
                 except (TypeError, ValueError):
                     pass
-            self._emit_log("[CompetitionManager] Oturum açıldı (session/cookie modu, token dönmedi).")
+            self._emit_log(
+                "[CompetitionManager] Oturum açıldı (session/cookie modu, token dönmedi)."
+            )
         return True
 
-    def _extract_token(self, data: Any) -> Optional[str]:
+    def _extract_token(self, data: Any) -> str | None:
         if isinstance(data, dict):
             if "data" in data and isinstance(data["data"], dict):
                 inner = self._extract_token(data["data"])
@@ -292,7 +307,7 @@ class CompetitionManager:
 
     # --- Sunucu saati ---
 
-    def get_server_time(self) -> Optional[int]:
+    def get_server_time(self) -> int | None:
         """
         GET ``/api/sunucusaati`` — sunucu zamanını (Unix ms) okur ve
         yerel saat düzeltmesi için ``_server_offset_ms`` farkını günceller.
@@ -318,7 +333,9 @@ class CompetitionManager:
 
         server_ms = self._parse_server_time_body(data)
         if server_ms is None:
-            self._emit_log("[CompetitionManager] Sunucu zamanı alanı çözülemedi (SERVER_TIME_MS_KEYS / doküman).")
+            self._emit_log(
+                "[CompetitionManager] Sunucu zamanı alanı çözülemedi (SERVER_TIME_MS_KEYS / doküman)."
+            )
             return None
 
         local_ms = time.time() * 1000.0
@@ -335,10 +352,10 @@ class CompetitionManager:
     def synced_time_utc_iso(self) -> str:
         """Telemetride kullanılmak üzere UTC ISO string (ms hassasiyetinde metin)."""
         ms = self.synced_time_ms()
-        dt = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
+        dt = datetime.fromtimestamp(ms / 1000.0, tz=UTC)
         return _utc_iso_ms_wall(dt)
 
-    def _parse_server_time_body(self, data: Any) -> Optional[int]:
+    def _parse_server_time_body(self, data: Any) -> int | None:
         if isinstance(data, dict):
             for key in SERVER_TIME_MS_KEYS:
                 if key in data:
@@ -376,7 +393,7 @@ class CompetitionManager:
         hedef_merkez_y: int = 0,
         hedef_genislik: int = 0,
         hedef_yukseklik: int = 0,
-        qr_payload: Optional[str] = None,
+        qr_payload: str | None = None,
     ) -> None:
         """Son bilinen telemetri değerlerini günceller (1 Hz gönderim bunu okur)."""
         with self._lock:
@@ -395,12 +412,12 @@ class CompetitionManager:
             self._telemetry_values[TELEMETRY_FIELD_HEDEF_H] = int(hedef_yukseklik)
             self._telemetry_values[TELEMETRY_FIELD_QR_PAYLOAD] = (qr_payload or "").strip()
 
-    def _build_telemetry_json(self) -> Dict[str, Any]:
+    def _build_telemetry_json(self) -> dict[str, Any]:
         with self._lock:
             snap = dict(self._telemetry_values)
         if TELEMETRY_FIELD_HIZ in snap:
             snap[TELEMETRY_FIELD_HIZ] = float(snap[TELEMETRY_FIELD_HIZ]) * self.hiz_multiplier
-        gps_dt = datetime.fromtimestamp(self.synced_time_ms() / 1000.0, tz=timezone.utc)
+        gps_dt = datetime.fromtimestamp(self.synced_time_ms() / 1000.0, tz=UTC)
         snap[TELEMETRY_TIME_FIELD] = _time_parts_utc(gps_dt)
         snap[TELEMETRY_AUTONOMY_FIELD] = int(self.iha_otonom)
         if self.takim_numarasi is not None:
@@ -446,7 +463,9 @@ class CompetitionManager:
             daemon=True,
         )
         self._telemetry_thread.start()
-        self._emit_log(f"[CompetitionManager] Telemetri döngüsü başlatıldı ({self.telemetry_rate_hz:.1f} Hz).")
+        self._emit_log(
+            f"[CompetitionManager] Telemetri döngüsü başlatıldı ({self.telemetry_rate_hz:.1f} Hz)."
+        )
 
     def stop_telemetry_1hz(self) -> None:
         self._stop_telemetry.set()
@@ -459,9 +478,9 @@ class CompetitionManager:
 
     def send_kilitlenme_bilgisi(
         self,
-        bitis_zamani: Union[str, int, float],
-        extra_fields: Optional[Mapping[str, Any]] = None,
-    ) -> Optional[requests.Response]:
+        bitis_zamani: str | int | float,
+        extra_fields: Mapping[str, Any] | None = None,
+    ) -> requests.Response | None:
         """
         PDF 8.1'e göre kilitlenme paketi gönderir:
         ``{"kilitlenmeBitisZamani": {...}, "otonom_kilitlenme": 1}``
@@ -470,28 +489,30 @@ class CompetitionManager:
 
     def send_kilitlenme_bitis_once(
         self,
-        bitis_zamani: Union[str, int, float],
-        extra_fields: Optional[Mapping[str, Any]] = None,
-    ) -> Optional[requests.Response]:
+        bitis_zamani: str | int | float,
+        extra_fields: Mapping[str, Any] | None = None,
+    ) -> requests.Response | None:
         """
         Kilitlenme sona erdiğinde tek seferlik bildirim gönderir.
         Gövde: bitiş zamanı + ``otonom_kilitlenme: 1``.
         """
         if isinstance(bitis_zamani, str):
             now_key = hash(bitis_zamani)
-            normalized_time: Union[str, Dict[str, int]] = bitis_zamani
+            normalized_time: str | dict[str, int] = bitis_zamani
         else:
             x = float(bitis_zamani)
             normalized_ms = int(x if x > 1e12 else x * 1000)
             now_key = normalized_ms
-            dt = datetime.fromtimestamp(normalized_ms / 1000.0, tz=timezone.utc)
+            dt = datetime.fromtimestamp(normalized_ms / 1000.0, tz=UTC)
             normalized_time = _time_parts_utc(dt)
 
         if self._last_lock_end_ms == now_key:
-            self._emit_log("[CompetitionManager] Kilit bitiş paketi zaten gönderilmiş, tekrar atlanıyor.")
+            self._emit_log(
+                "[CompetitionManager] Kilit bitiş paketi zaten gönderilmiş, tekrar atlanıyor."
+            )
             return None
 
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             KILITLENME_BITIS_FIELD: normalized_time,
             "otonom_kilitlenme": 1,
         }
@@ -515,7 +536,7 @@ class CompetitionManager:
             self._last_lock_end_ms = now_key
         return r
 
-    def get_hss_koordinatlari(self) -> List[Dict[str, Any]]:
+    def get_hss_koordinatlari(self) -> list[dict[str, Any]]:
         """
         ``/api/hss_koordinatlari`` verisini çeker; hssYaricap dahil normalize bir liste döner.
         Beklenen çıktı örnek öğesi: ``{\"enlem\": ..., \"boylam\": ..., \"hssYaricap\": ...}``
@@ -540,7 +561,7 @@ class CompetitionManager:
             self._emit_log("[CompetitionManager] HSS yanıtı JSON değil.")
             return []
 
-        rows: List[Dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
         if isinstance(data, list):
             rows = [x for x in data if isinstance(x, dict)]
         elif isinstance(data, dict):
@@ -551,7 +572,7 @@ class CompetitionManager:
             elif isinstance(data.get("hss"), list):
                 rows = [x for x in data["hss"] if isinstance(x, dict)]
 
-        normalized: List[Dict[str, Any]] = []
+        normalized: list[dict[str, Any]] = []
         for row in rows:
             try:
                 enlem = float(row.get("hssEnlem", row.get("enlem", row.get("lat"))))
@@ -571,14 +592,16 @@ class CompetitionManager:
         if not normalized:
             self._emit_log("[CompetitionManager] HSS Pasif (hakem duyurusu bekleniyor).")
         else:
-            self._emit_log(f"[CompetitionManager] HSS koordinatları alındı: {len(normalized)} bölge.")
+            self._emit_log(
+                f"[CompetitionManager] HSS koordinatları alındı: {len(normalized)} bölge."
+            )
         return normalized
 
     def _hss_poll_loop(
         self,
         interval_sec: float,
-        on_update: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
-        on_status: Optional[Callable[[str], None]] = None,
+        on_update: Callable[[list[dict[str, Any]]], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> None:
         poll_interval = max(0.25, float(interval_sec))
         next_tick = time.monotonic()
@@ -602,8 +625,8 @@ class CompetitionManager:
     def start_hss_koordinat_polling(
         self,
         interval_sec: float = 1.0,
-        on_update: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
-        on_status: Optional[Callable[[str], None]] = None,
+        on_update: Callable[[list[dict[str, Any]]], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> None:
         if self._hss_thread and self._hss_thread.is_alive():
             self._emit_log("[CompetitionManager] HSS polling zaten çalışıyor.")
@@ -616,7 +639,9 @@ class CompetitionManager:
             daemon=True,
         )
         self._hss_thread.start()
-        self._emit_log(f"[CompetitionManager] HSS polling başlatıldı ({max(0.25, float(interval_sec)):.2f} sn).")
+        self._emit_log(
+            f"[CompetitionManager] HSS polling başlatıldı ({max(0.25, float(interval_sec)):.2f} sn)."
+        )
 
     def stop_hss_koordinat_polling(self) -> None:
         self._stop_hss.set()

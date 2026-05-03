@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aquila Tactical Map</title>
+  <!-- Yerel Leaflet: file:// + WebEngine güvenlik politikasında CDN'den yükleme başarısız olabiliyor -->
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <style>
+    html, body, #map { height: 100%; width: 100%; margin: 0; background: #0b1321; }
+    .mode-tag {
+      background: rgba(20, 40, 70, 0.92);
+      color: #8ecae6;
+      border: 1px solid #8ecae6;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    .uav-icon {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #ff4d4f; border: 2px solid #ffffff;
+      box-shadow: 0 0 6px rgba(255, 77, 79, 0.9);
+    }
+    .uav-icon.offline {
+      background: #7d8597; border-color: #ced4da; box-shadow: none;
+    }
+    .uav-label {
+      color: #ffffff; font: 700 11px Segoe UI, sans-serif; text-shadow: 0 0 2px #000;
+    }
+    .hss-label {
+      color: #ffd166; font: 700 11px Consolas, monospace; text-shadow: 0 0 2px #000;
+    }
+    .wp-diamond {
+      width: 10px; height: 10px; background: #d9d9d9; border: 1px solid #ffffff;
+      transform: rotate(45deg);
+    }
+    .pred-wp-icon {
+      width: 22px; height: 22px; border-radius: 50%; background: #1b4332; color: #95d5b2;
+      border: 2px solid #2ecc71; font: 700 10px Segoe UI, sans-serif;
+      display: flex; align-items: center; justify-content: center; box-shadow: 0 0 6px rgba(0,0,0,0.5);
+    }
+    .corridor-target-icon {
+      width: 18px; height: 18px; border-radius: 50%; background: #c1121f; border: 2px solid #ffccd5;
+      box-shadow: 0 0 8px rgba(193,18,31,0.9);
+    }
+    .gate-icon {
+      width: 8px; height: 8px; background: #48cae4; border: 1px solid #fff; transform: rotate(45deg);
+    }
+    #offlineFrame {
+      position: absolute; inset: 8px; border: 2px solid #415a77; border-radius: 8px; display: none;
+      background: repeating-linear-gradient(45deg, #0f1c2f, #0f1c2f 10px, #12233a 10px, #12233a 20px);
+      color: #8ecae6; font: 700 14px Segoe UI, sans-serif;
+    }
+    #offlineText { position: absolute; top: 12px; left: 12px; }
+    #offlineBoundary { position: absolute; left: 7%; top: 10%; width: 86%; height: 78%; border: 3px solid #ff0000; }
+    #netWarn {
+      position: absolute; top: 10px; right: 10px; z-index: 9999;
+      background: rgba(255, 77, 79, 0.92); color: #fff; padding: 6px 10px;
+      border-radius: 6px; font: 700 12px Segoe UI, sans-serif; display: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="netWarn">İnternet Bağlantısı Bekleniyor</div>
+  <div id="offlineFrame">
+    <div id="offlineText">Leaflet/Tile kaynağı erişilemedi - Offline taktik çerçeve</div>
+    <div id="offlineBoundary"></div>
+  </div>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script>
+    const offlineFrame = document.getElementById("offlineFrame");
+    if (!window.L) {
+      document.getElementById("map").style.display = "none";
+      offlineFrame.style.display = "block";
+    }
+    let bridge = null;
+    let map = null;
+    let tileLayer = null;
+    let geofenceRect = null;
+    let geofenceBounds = null;
+    let aircraftMarker = null;
+    let aircraftLabel = null;
+    let modeMarker = null;
+    let breadcrumbPolyline = null;
+    let userWaypointLayer = null;
+    let predictionRoot = null;
+    let safeBufferLayer = null;
+    let hssOutlineLayer = null;
+    let graphLayer = null;
+    let corridorPathLayer = null;
+    let corridorWpLayer = null;
+    let gateLayer = null;
+    let targetMarker = null;
+    let routePoints = [];
+    let AQUILA_BREADCRUMB_MAX = 400;
+    const runtimeGeofence = {
+      minLat: 40.9625,
+      maxLat: 41.0375,
+      minLon: 28.9625,
+      maxLon: 29.0375,
+    };
+    let dataFlowAlive = true;
+
+    function safeInitMap() {
+      if (!window.L) return;
+      const clat = (runtimeGeofence.minLat + runtimeGeofence.maxLat) / 2.0;
+      const clon = (runtimeGeofence.minLon + runtimeGeofence.maxLon) / 2.0;
+      map = L.map("map", { zoomControl: true });
+      map.setView([clat, clon], 14);
+      tileLayer = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}").addTo(map);
+      tileLayer.on("tileerror", () => {
+        const warn = document.getElementById("netWarn");
+        if (warn) warn.style.display = "block";
+        if (bridge && bridge.jsLog) {
+          bridge.jsLog("HATA: Harita sağlayıcısı engellendi, User-Agent kontrol ediliyor...");
+        }
+      });
+      tileLayer.on("load", () => {
+        const warn = document.getElementById("netWarn");
+        if (warn) warn.style.display = "none";
+      });
+      map.createPane("hssPane");
+      map.createPane("geofencePane");
+      map.getPane("hssPane").style.zIndex = 430;
+      map.getPane("geofencePane").style.zIndex = 650;
+      breadcrumbPolyline = L.polyline([], { color: "#ffffff", weight: 1, opacity: 0.85 }).addTo(map);
+      userWaypointLayer = L.layerGroup().addTo(map);
+      predictionRoot = L.layerGroup().addTo(map);
+      safeBufferLayer = L.layerGroup({ pane: "hssPane" }).addTo(predictionRoot);
+      hssOutlineLayer = L.layerGroup({ pane: "hssPane" }).addTo(predictionRoot);
+      graphLayer = L.layerGroup().addTo(predictionRoot);
+      corridorPathLayer = L.layerGroup().addTo(predictionRoot);
+      corridorWpLayer = L.layerGroup().addTo(predictionRoot);
+      gateLayer = L.layerGroup().addTo(predictionRoot);
+      map.on("zoom move resize", updateHssClipMask);
+      setGeofence(runtimeGeofence.minLat, runtimeGeofence.maxLat, runtimeGeofence.minLon, runtimeGeofence.maxLon);
+    }
+
+    function updateHssClipMask() {
+      if (!map || !geofenceBounds) return;
+      const pane = map.getPane("hssPane");
+      if (!pane) return;
+      const nw = map.latLngToContainerPoint(geofenceBounds.getNorthWest());
+      const se = map.latLngToContainerPoint(geofenceBounds.getSouthEast());
+      const left = Math.min(nw.x, se.x);
+      const right = Math.max(nw.x, se.x);
+      const top = Math.min(nw.y, se.y);
+      const bottom = Math.max(nw.y, se.y);
+      pane.style.clipPath = `polygon(${left}px ${top}px, ${right}px ${top}px, ${right}px ${bottom}px, ${left}px ${bottom}px)`;
+    }
+
+    function setGeofence(minLat, maxLat, minLon, maxLon) {
+      if (!map) return;
+      geofenceBounds = L.latLngBounds([[minLat, minLon], [maxLat, maxLon]]);
+      if (geofenceRect) map.removeLayer(geofenceRect);
+      geofenceRect = L.polygon(
+        [[minLat, minLon], [minLat, maxLon], [maxLat, maxLon], [maxLat, minLon]],
+        { pane: "geofencePane", color: "#ff0000", weight: 4, fill: false }
+      ).addTo(map);
+      map.fitBounds(geofenceBounds.pad(0.2));
+      updateHssClipMask();
+    }
+
+    function applyAquilaMapConfig(c) {
+      try {
+        if (!c || typeof c !== "object") return;
+        if (typeof c.breadcrumbMax === "number" && c.breadcrumbMax > 0) {
+          AQUILA_BREADCRUMB_MAX = Math.floor(c.breadcrumbMax);
+        }
+        let changed = false;
+        if (Number.isFinite(c.minLat)) { runtimeGeofence.minLat = c.minLat; changed = true; }
+        if (Number.isFinite(c.maxLat)) { runtimeGeofence.maxLat = c.maxLat; changed = true; }
+        if (Number.isFinite(c.minLon)) { runtimeGeofence.minLon = c.minLon; changed = true; }
+        if (Number.isFinite(c.maxLon)) { runtimeGeofence.maxLon = c.maxLon; changed = true; }
+        if (changed && map) {
+          const nclat = (runtimeGeofence.minLat + runtimeGeofence.maxLat) / 2.0;
+          const nclon = (runtimeGeofence.minLon + runtimeGeofence.maxLon) / 2.0;
+          map.setView([nclat, nclon], map.getZoom());
+          setGeofence(runtimeGeofence.minLat, runtimeGeofence.maxLat, runtimeGeofence.minLon, runtimeGeofence.maxLon);
+        }
+      } catch (_e) {}
+    }
+
+    function updatePredictionOverlay(raw) {
+      if (!safeBufferLayer || !map) return;
+      safeBufferLayer.clearLayers();
+      hssOutlineLayer.clearLayers();
+      graphLayer.clearLayers();
+      corridorPathLayer.clearLayers();
+      corridorWpLayer.clearLayers();
+      gateLayer.clearLayers();
+      if (targetMarker) {
+        map.removeLayer(targetMarker);
+        targetMarker = null;
+      }
+      let data = {};
+      try { data = JSON.parse(raw || "{}"); } catch (_e) { data = {}; }
+      (data.safeBuffers || []).forEach((z) => {
+        const lat = parseFloat(z.lat), lon = parseFloat(z.lon), rad = parseFloat(z.radius);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(rad)) return;
+        L.circle([lat, lon], {
+          pane: "hssPane",
+          radius: Math.max(0, rad),
+          color: "#ff922b",
+          weight: 1,
+          fillColor: "#ff922b",
+          fillOpacity: 0.22,
+        }).addTo(safeBufferLayer);
+      });
+      (data.hssOutlines || []).forEach((z) => {
+        const lat = parseFloat(z.lat), lon = parseFloat(z.lon), rad = parseFloat(z.radius);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(rad)) return;
+        L.circle([lat, lon], {
+          pane: "hssPane",
+          radius: Math.max(0, rad),
+          color: "#e03131",
+          weight: 2,
+          fillColor: "#000000",
+          fillOpacity: 0,
+        }).addTo(hssOutlineLayer);
+      });
+      (data.graphEdges || []).forEach((edge) => {
+        if (!edge || edge.length !== 2) return;
+        const a = edge[0], b = edge[1];
+        if (!Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) return;
+        L.polyline([a, b], { color: "#2ecc71", weight: 1, opacity: 0.9 }).addTo(graphLayer);
+      });
+      const pl = data.pathPolyline || [];
+      if (pl.length >= 2) {
+        L.polyline(pl, { color: "#b5e48c", weight: 3, dashArray: "10,6", opacity: 0.95 }).addTo(corridorPathLayer);
+      }
+      (data.pathWaypoints || []).forEach((wp) => {
+        const lat = parseFloat(wp.lat), lon = parseFloat(wp.lon);
+        const name = String(wp.name || "WP");
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        L.marker([lat, lon], {
+          icon: L.divIcon({ className: "pred-wp-icon", html: name, iconSize: [22, 22] }),
+        }).bindTooltip(name, { direction: "top" }).addTo(corridorWpLayer);
+      });
+      (data.gates || []).forEach((g) => {
+        const lat = parseFloat(g.lat), lon = parseFloat(g.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        L.marker([lat, lon], {
+          interactive: false,
+          icon: L.divIcon({ className: "gate-icon", html: "", iconSize: [8, 8] }),
+        }).bindTooltip("Gate", { direction: "right" }).addTo(gateLayer);
+      });
+      const tg = data.target;
+      if (tg && Number.isFinite(parseFloat(tg.lat)) && Number.isFinite(parseFloat(tg.lon))) {
+        const tlat = parseFloat(tg.lat), tlon = parseFloat(tg.lon);
+        targetMarker = L.marker([tlat, tlon], {
+          icon: L.divIcon({ className: "corridor-target-icon", html: "", iconSize: [18, 18] }),
+        }).bindTooltip("Target", { direction: "top" }).addTo(map);
+      }
+      updateHssClipMask();
+    }
+
+    function updateTelemetry(lat, lon, heading, mode) {
+      if (!map || !breadcrumbPolyline) return;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      const nextPoint = [lat, lon];
+      if (routePoints.length === 0) routePoints.push(nextPoint);
+      else routePoints.push(nextPoint);
+      if (routePoints.length > AQUILA_BREADCRUMB_MAX) routePoints.shift();
+      breadcrumbPolyline.setLatLngs(routePoints);
+      if (!aircraftMarker) {
+        aircraftMarker = L.marker([lat, lon], {
+          icon: L.divIcon({ className: "uav-icon", html: "", iconSize: [14, 14] }),
+        }).addTo(map);
+      } else {
+        aircraftMarker.setLatLng([lat, lon]);
+      }
+      const iconClass = dataFlowAlive ? "uav-icon" : "uav-icon offline";
+      aircraftMarker.setIcon(L.divIcon({ className: iconClass, html: "", iconSize: [14, 14] }));
+      if (aircraftLabel) map.removeLayer(aircraftLabel);
+      aircraftLabel = L.marker([lat, lon], {
+        interactive: false,
+        icon: L.divIcon({ className: "uav-label", html: "İHA", iconSize: null }),
+      }).addTo(map);
+      if (modeMarker) map.removeLayer(modeMarker);
+      if (mode) {
+        modeMarker = L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: "mode-tag", html: mode, iconSize: null }) }).addTo(map);
+      }
+    }
+
+    function updateWaypoints(raw) {
+      if (!userWaypointLayer) return;
+      userWaypointLayer.clearLayers();
+      let rows = [];
+      try { rows = JSON.parse(raw || "[]"); } catch (_e) { rows = []; }
+      const latlngs = [];
+      rows.forEach((wp, idx) => {
+        const lat = parseFloat(wp.lat), lon = parseFloat(wp.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        latlngs.push([lat, lon]);
+        L.circleMarker([lat, lon], { radius: 6, color: "#ffd166", weight: 2, fillColor: "#ffd166", fillOpacity: 0.4 })
+          .bindTooltip(`USR-WP${idx + 1}`, { permanent: true, direction: "right" }).addTo(userWaypointLayer);
+      });
+      if (latlngs.length >= 2) L.polyline(latlngs, { color: "#ffd166", weight: 2, dashArray: "6,6" }).addTo(userWaypointLayer);
+    }
+
+    function setDataFlow(alive) {
+      dataFlowAlive = !!alive;
+      if (aircraftMarker) {
+        const iconClass = dataFlowAlive ? "uav-icon" : "uav-icon offline";
+        aircraftMarker.setIcon(L.divIcon({ className: iconClass, html: "", iconSize: [14, 14] }));
+      }
+    }
+
+    safeInitMap();
+    new QWebChannel(qt.webChannelTransport, (channel) => {
+      bridge = channel.objects.bridge;
+      bridge.geofenceChanged.connect((minLat, maxLat, minLon, maxLon) => setGeofence(minLat, maxLat, minLon, maxLon));
+      bridge.telemetryChanged.connect((lat, lon, heading, mode) => updateTelemetry(lat, lon, heading, mode));
+      bridge.waypointChanged.connect((raw) => updateWaypoints(raw));
+      bridge.predictionOverlayChanged.connect((raw) => updatePredictionOverlay(raw));
+      bridge.dataFlowChanged.connect((alive) => setDataFlow(alive));
+      if (bridge.jsLog) bridge.jsLog("Leaflet local HTML hazir");
+    });
+  </script>
+</body>
+</html>

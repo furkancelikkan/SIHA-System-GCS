@@ -13,9 +13,9 @@ LOST     : Kısa süreli gösterim — hedef 200 ms üzeri kayboldu; sonra SEARC
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Callable, Optional, Tuple
 
 from state import SharedState
 
@@ -59,11 +59,11 @@ class LockOnFsm:
         self._on_lock_lost = on_lock_lost
 
         self.state = LockState.SEARCH
-        self.lock_start_time: Optional[float] = None
-        self.grace_start_time: Optional[float] = None
+        self.lock_start_time: float | None = None
+        self.grace_start_time: float | None = None
         self.lock_accumulated_loss = 0.0
         self._lock_success_fired = False
-        self._locked_at_wall: Optional[float] = None
+        self._locked_at_wall: float | None = None
 
     def reset(self) -> None:
         """Acil durum / oturum sonu için."""
@@ -121,7 +121,9 @@ class LockOnFsm:
             elif (now - self.grace_start_time) >= grace:
                 started = self._locked_at_wall if self._locked_at_wall is not None else now
                 self._on_lock_lost(started, now)
-                self._log.info("FSM: LOCKED → LOST (hedef 200 ms üzeri yok) → SEARCH; kilit bitişi bildirildi.")
+                self._log.info(
+                    "FSM: LOCKED → LOST (hedef 200 ms üzeri yok) → SEARCH; kilit bitişi bildirildi."
+                )
                 self._reset_after_lost()
                 return LockState.LOST
             return LockState.LOCKED
@@ -150,7 +152,9 @@ class LockOnFsm:
             if self.grace_start_time is None:
                 self.grace_start_time = now
             elif (now - self.grace_start_time) >= grace:
-                self._log.info("FSM: LOCKING → SEARCH (hedef merkezde değil / kayıp, 200 ms aşıldı).")
+                self._log.info(
+                    "FSM: LOCKING → SEARCH (hedef merkezde değil / kayıp, 200 ms aşıldı)."
+                )
                 self._reset_locking()
                 self.state = LockState.SEARCH
                 return LockState.SEARCH
@@ -189,7 +193,7 @@ def update_shared_lock_telemetry(shared_state: SharedState, fsm: LockOnFsm) -> N
     shared_state.update_telemetry(lock_status=active)
 
 
-def hud_style_for_state(display: LockState) -> Tuple[Tuple[int, int, int], int, str]:
+def hud_style_for_state(display: LockState) -> tuple[tuple[int, int, int], int, str]:
     """
     BGR renk, çerçeve kalınlığı, üst durum metni.
     SEARCH: yeşil; LOCKING: turuncu (merkezde tutma); LOCKED: kırmızı + LOCK ACTIVE; LOST: sarı (tek kare).

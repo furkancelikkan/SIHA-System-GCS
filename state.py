@@ -1,20 +1,20 @@
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from threading import Lock
-from typing import Dict, Any, Optional
-from datetime import datetime, timezone
+from typing import Any
 
 
 @dataclass
 class TelemetryState:
     timestamp_utc: str = ""
-    lat: Optional[float] = None
-    lon: Optional[float] = None
-    alt_m: Optional[float] = None
-    groundspeed_mps: Optional[float] = None
-    airspeed_mps: Optional[float] = None
-    heading_deg: Optional[float] = None
-    mode: Optional[str] = None
-    armed: Optional[bool] = None
+    lat: float | None = None
+    lon: float | None = None
+    alt_m: float | None = None
+    groundspeed_mps: float | None = None
+    airspeed_mps: float | None = None
+    heading_deg: float | None = None
+    mode: str | None = None
+    armed: bool | None = None
     lock_status: bool = False  # Güvenli iskelet: burada sadece durum alanı tutuluyor.
 
 
@@ -30,7 +30,7 @@ class SharedState:
             for key, value in kwargs.items():
                 if hasattr(self._telemetry, key):
                     setattr(self._telemetry, key, value)
-            self._telemetry.timestamp_utc = datetime.now(timezone.utc).isoformat()
+            self._telemetry.timestamp_utc = datetime.now(UTC).isoformat()
 
     def update_video_metrics(self, fps: float, center_error_px: float) -> None:
         with self._lock:
@@ -40,9 +40,9 @@ class SharedState:
     def set_lock_status(self, status: bool) -> None:
         with self._lock:
             self._telemetry.lock_status = status
-            self._telemetry.timestamp_utc = datetime.now(timezone.utc).isoformat()
+            self._telemetry.timestamp_utc = datetime.now(UTC).isoformat()
 
-    def snapshot(self) -> Dict[str, Any]:
+    def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "telemetry": asdict(self._telemetry),
