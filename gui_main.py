@@ -675,13 +675,13 @@ class TelemetryThread(QThread):
 class AquilaGCS(QMainWindow):
     hss_data_signal = Signal(object)
     hss_status_signal = Signal(str)
+    competition_log_signal = Signal(str)  # arka plan thread'lerinden UI log'una güvenli geçiş
+    rivals_signal = Signal(object)  # list[RivalUav] — /api/telemetri_gonder cevabı
 
     def __init__(self):
         super().__init__()
         self.is_armed = False
         self.ai_tracking_active = False
-        self.enemy_track_counter = 0
-        self.enemy_tracks = {}
         self.server_online = False
         self.server_time_offset_ms = None
         self.last_control_sent = (None, None)
@@ -690,8 +690,14 @@ class AquilaGCS(QMainWindow):
         self._qr_highlight_rows = set()
         self._data_flow_cut_logged = False
         base_url = os.getenv("AQUILA_API_BASE_URL", config.COMPETITION_API_BASE_URL_DEFAULT).strip()
+        self.rivals = []
         try:
-            self.competition_manager = CompetitionManager(base_url=base_url, log=self.update_log)
+            self.competition_manager = CompetitionManager(
+                base_url=base_url,
+                log=self.competition_log_signal.emit,
+                on_rivals=self.rivals_signal.emit,
+                takim_numarasi=config.COMPETITION_TEAM_NUMBER,
+            )
         except Exception as exc:
             logging.getLogger("AquilaGCS").error("CompetitionManager init failed: %s", exc)
         self.hss_zones = []
@@ -1430,12 +1436,22 @@ class AquilaGCS(QMainWindow):
         self.set_connection_status(False)
         self.hss_data_signal.connect(self.set_hss_zones)
         self.hss_status_signal.connect(self._set_hss_status_text)
+        self.competition_log_signal.connect(self.update_log)
+        self.rivals_signal.connect(self.handle_rivals_update)
         if self.competition_manager is not None:
             self.competition_manager.start_hss_koordinat_polling(
                 interval_sec=config.HSS_POLL_INTERVAL_SEC,
                 on_update=self.hss_data_signal.emit,
                 on_status=self.hss_status_signal.emit,
             )
+            user, password = config.competition_credentials()
+            if user and password:
+                self.competition_manager.start_session(user, password)
+            else:
+                self.update_log(
+                    "[SUNUCU] AQUILA_API_USER / AQUILA_API_PASS tanımlı değil: "
+                    "giriş ve telemetri gönderimi başlatılmadı."
+                )
         self._setup_log_routing()
         if not WEBENGINE_AVAILABLE:
             QTimer.singleShot(
@@ -1916,6 +1932,14 @@ class AquilaGCS(QMainWindow):
 
     def update_clock(self):
         self.clock_label.setText(QTime.currentTime().toString("HH:mm:ss"))
+        cm = self.competition_manager
+        if cm is not None:
+            if cm.server_offset_ms is not None:
+                self.server_time_offset_ms = int(cm.server_offset_ms)
+            _rivals, rx_mono = cm.rivals()
+            online = rx_mono is not None and (time.monotonic() - rx_mono) < 3.0
+            if online != self.server_online:
+                self.set_server_status(online)
         self.server_time_label.setText(f"Sunucu Saati: {self.get_server_time_display()}")
 
     def update_telemetry_ui(self, telemetry_payload):
@@ -1951,10 +1975,10 @@ class AquilaGCS(QMainWindow):
             self.dynamic_range.setText(f"Menzil: {int(groundspeed * 10)}m")
         try:
             self.latest_aircraft_lat = float(
-                telemetry_payload.get("lat", telemetry_payload.get("enlem"))
+                self._first_number(telemetry_payload, "iha_enlem", "lat", "enlem")
             )
             self.latest_aircraft_lon = float(
-                telemetry_payload.get("lon", telemetry_payload.get("boylam"))
+                self._first_number(telemetry_payload, "iha_boylam", "lon", "boylam")
             )
             self.flight_track_history.append((self.latest_aircraft_lat, self.latest_aircraft_lon))
             if len(self.flight_track_history) > config.FLIGHT_TRACK_MAX_POINTS:
@@ -2224,41 +2248,82 @@ class AquilaGCS(QMainWindow):
         y = margin
         self.qr_toast_label.move(x, y)
 
+    @staticmethod
+    def _first_number(payload, *keys):
+        for key in keys:
+            v = payload.get(key)
+            if v is None:
+                continue
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+        return None
+
     def _update_competition_snapshot(self, payload):
+        """
+        Doküman 7.1 alanlarını tercih eder (Unity ``iha_*`` gönderir). Eski ``speed`` alanı km/h
+        olduğu için hız olarak kullanılmaz; ``iha_hiz`` / ``groundspeed`` m/s'dir.
+        Açı normalizasyonu ve aralık kontrolü ``competition_protocol`` içinde yapılır.
+        """
         if self.competition_manager is None:
             return
+        num = self._first_number
+        gps = payload.get("gps_saati") if isinstance(payload.get("gps_saati"), dict) else None
         try:
             self.competition_manager.update_telemetry_snapshot(
-                enlem=float(payload.get("lat", payload.get("enlem", 0.0)) or 0.0),
-                boylam=float(payload.get("lon", payload.get("boylam", 0.0)) or 0.0),
-                irtifa=float(payload.get("alt", payload.get("irtifa", 0.0)) or 0.0),
-                dikilme=float(payload.get("pitch", 0.0) or 0.0),
-                yonelme=float(payload.get("yaw", payload.get("heading", 0.0)) or 0.0),
-                yatis=float(payload.get("roll", 0.0) or 0.0),
-                hiz=float(payload.get("speed", payload.get("airspeed", 0.0)) or 0.0),
-                batarya=float(payload.get("battery", 100.0) or 100.0),
-                kilitlenme=int(payload.get("locked", 0) or 0),
-                qr_payload=(payload.get("qr_payload", "") or "").strip(),
+                enlem=num(payload, "iha_enlem", "lat", "enlem"),
+                boylam=num(payload, "iha_boylam", "lon", "boylam"),
+                irtifa=num(payload, "iha_irtifa", "alt", "irtifa"),
+                dikilme=num(payload, "iha_dikilme", "pitch") or 0.0,
+                yonelme=num(payload, "iha_yonelme", "heading", "yaw") or 0.0,
+                yatis=num(payload, "iha_yatis", "roll") or 0.0,
+                hiz=num(payload, "iha_hiz", "groundspeed") or 0.0,
+                batarya=num(payload, "iha_batarya", "battery"),
+                otonom=int(num(payload, "iha_otonom") or 0),
+                gps_saati=gps,
             )
         except Exception as exc:
             logging.getLogger("AquilaGCS").error("Competition snapshot update failed: %s", exc)
 
+    def handle_rivals_update(self, rivals):
+        """Sunucudaki rakip İHA konumları → düşman tablosu + koridor hedefi (en yakın rakip)."""
+        self.rivals = list(rivals or [])
+        self.enemy_table.setRowCount(len(self.rivals))
+        for row, rv in enumerate(self.rivals):
+            values = [
+                f"T{rv.takim_numarasi}",
+                f"{rv.enlem:.6f}",
+                f"{rv.boylam:.6f}",
+                f"{rv.irtifa:.0f}m ({rv.zaman_farki_ms} ms)",
+            ]
+            for col_idx, value in enumerate(values):
+                self.enemy_table.setItem(row, col_idx, QTableWidgetItem(value))
+
+        nearest = None
+        if self.latest_aircraft_lat is not None and self.latest_aircraft_lon is not None:
+            best_d = None
+            for rv in self.rivals:
+                d = self._haversine_m(
+                    self.latest_aircraft_lat, self.latest_aircraft_lon, rv.enlem, rv.boylam
+                )
+                if best_d is None or d < best_d:
+                    best_d, nearest = d, rv
+        if nearest is not None:
+            self._path_target_lat = float(nearest.enlem)
+            self._path_target_lon = float(nearest.boylam)
+        else:
+            self._path_target_lat = None
+            self._path_target_lon = None
+        self._schedule_prediction_recompute(False)
+
     def handle_detection_update(self, detection_payload):
-        if not self.ai_tracking_active:
-            self.enemy_tracks.clear()
-            self.enemy_table.setRowCount(0)
+        """
+        Kamera tespiti yalnızca gimbal/yönelim komutunu besler. Rakip coğrafi konumu pikselden
+        tahmin EDİLMEZ; konumlar yarışma sunucusundan gelir (``handle_rivals_update``).
+        """
+        if not self.ai_tracking_active or not detection_payload.get("detected"):
             self.send_gimbal_command(0, 0)
-            self._path_target_lat = None
-            self._path_target_lon = None
-            self._schedule_prediction_recompute(False)
-            return
-        if not detection_payload.get("detected"):
-            self.enemy_tracks.clear()
-            self.enemy_table.setRowCount(0)
-            self.send_gimbal_command(0, 0)
-            self._path_target_lat = None
-            self._path_target_lon = None
-            self._schedule_prediction_recompute(False)
             return
 
         target_center = detection_payload.get("center")
@@ -2275,25 +2340,6 @@ class AquilaGCS(QMainWindow):
         yaw_cmd = int(max(-100, min(100, ex * 80.0)))
         pitch_cmd = int(max(-100, min(100, -ey * 80.0)))
         self.send_gimbal_command(yaw_cmd, pitch_cmd)
-        lat = config.DETECTION_LAT_ANCHOR + (center_y / frame_h) * config.DETECTION_LAT_FRAME_SPAN
-        lon = config.DETECTION_LON_ANCHOR + (center_x / frame_w) * config.DETECTION_LON_FRAME_SPAN
-        altitude = config.DETECTION_ALT_BASE_M + int(
-            (1.0 - center_y / frame_h) * config.DETECTION_ALT_SPAN_M
-        )
-
-        if "primary" not in self.enemy_tracks:
-            self.enemy_track_counter += 1
-            self.enemy_tracks["primary"] = f"ENM-{self.enemy_track_counter:02d}"
-        enemy_id = self.enemy_tracks["primary"]
-
-        self.enemy_table.setRowCount(1)
-        row_values = [enemy_id, f"{lat:.5f}", f"{lon:.5f}", f"{altitude}m"]
-        for col_idx, value in enumerate(row_values):
-            self.enemy_table.setItem(0, col_idx, QTableWidgetItem(value))
-
-        self._path_target_lat = float(lat)
-        self._path_target_lon = float(lon)
-        self._schedule_prediction_recompute(False)
 
     # İşçiden gelen yazıları Terminale basar
     def update_log(self, text):
@@ -2323,7 +2369,7 @@ class AquilaGCS(QMainWindow):
             pass
         try:
             if self.competition_manager is not None:
-                self.competition_manager.stop_hss_koordinat_polling()
+                self.competition_manager.shutdown()
         except Exception:
             pass
         try:

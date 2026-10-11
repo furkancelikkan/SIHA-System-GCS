@@ -1,3 +1,4 @@
+import math
 import random
 import threading
 import time
@@ -65,11 +66,27 @@ class MavlinkListener(threading.Thread):
             )
         elif mtype == "VFR_HUD":
             self._shared_state.update_telemetry(
-                alt_m=float(msg.alt),
                 airspeed_mps=float(msg.airspeed),
                 groundspeed_mps=float(msg.groundspeed),
                 heading_deg=float(msg.heading),
             )
+        elif mtype == "GLOBAL_POSITION_INT":
+            # relative_alt: kalkış noktasına göre irtifa (doküman: "yere göre" yükseklik)
+            self._shared_state.update_telemetry(
+                lat=msg.lat / 1e7,
+                lon=msg.lon / 1e7,
+                alt_m=msg.relative_alt / 1000.0,
+            )
+        elif mtype == "ATTITUDE":
+            self._shared_state.update_telemetry(
+                roll_deg=math.degrees(msg.roll),
+                pitch_deg=math.degrees(msg.pitch),
+            )
+        elif mtype == "SYS_STATUS":
+            if msg.battery_remaining >= 0:  # -1: otopilot tahmin etmiyor
+                self._shared_state.update_telemetry(battery_pct=float(msg.battery_remaining))
+        elif mtype == "SYSTEM_TIME" and msg.time_unix_usec > 0:  # 0: GPS saati henüz yok
+            self._shared_state.update_telemetry(gps_time_unix_ms=msg.time_unix_usec // 1000)
 
     def _emit_simulated(self) -> None:
         mode = random.choice(self._SIM_MODES)
@@ -113,7 +130,14 @@ class MavlinkListener(threading.Thread):
 
                 try:
                     msg = master.recv_match(
-                        type=["HEARTBEAT", "VFR_HUD"],
+                        type=[
+                            "HEARTBEAT",
+                            "VFR_HUD",
+                            "GLOBAL_POSITION_INT",
+                            "ATTITUDE",
+                            "SYS_STATUS",
+                            "SYSTEM_TIME",
+                        ],
                         blocking=True,
                         timeout=0.25,
                     )

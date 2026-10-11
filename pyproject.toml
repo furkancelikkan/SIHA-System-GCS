@@ -33,7 +33,10 @@ files = [
     "hss_corridor_pathfinding.py",
     "config.py",
     "mavlink_listener.py",
-    "telemetry_worker.py",
+    "competition_protocol.py",
+    "CompetitionManager.py",
+    "main_logic.py",
+    "main.py",
     "state.py",
     "tests",
 ]

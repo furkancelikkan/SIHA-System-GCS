@@ -62,6 +62,19 @@ COMPETITION_API_BASE_URL_DEFAULT: str = os.getenv(
     "AQUILA_API_BASE_URL_DEFAULT", "http://127.0.0.25:5000"
 ).strip()
 
+
+# Yarışma sunucusu kimlik bilgileri (doküman 5) — koda yazmayın, ortam değişkeninden verin.
+def competition_credentials() -> tuple[str, str]:
+    return (
+        os.getenv("AQUILA_API_USER", "").strip(),
+        os.getenv("AQUILA_API_PASS", ""),
+    )
+
+
+_TEAM_ENV = os.getenv("AQUILA_TEAM_NUMBER", "").strip()
+# Girişte sunucu takım numarasını döner; bu değer yalnızca yedek / test içindir.
+COMPETITION_TEAM_NUMBER: int | None = int(_TEAM_ENV) if _TEAM_ENV.isdigit() else None
+
 # HSS sunucu yoklaması (gui_main → CompetitionManager)
 HSS_POLL_INTERVAL_SEC: float = float(os.getenv("AQUILA_HSS_POLL_SEC", "0.5"))
 
@@ -98,14 +111,6 @@ YOLO_CONFIDENCE: float = float(os.getenv("AQUILA_YOLO_CONF", "0.5"))
 GCS_WINDOW_WIDTH: int = int(os.getenv("AQUILA_GCS_WINDOW_W", "1400"))
 GCS_WINDOW_HEIGHT: int = int(os.getenv("AQUILA_GCS_WINDOW_H", "820"))
 
-# AI hedef → harita yaklaşık konum (görüntü pikselinden coğrafi offset)
-DETECTION_LAT_ANCHOR: float = float(os.getenv("AQUILA_DETECT_LAT_ANCHOR", "41.0000"))
-DETECTION_LON_ANCHOR: float = float(os.getenv("AQUILA_DETECT_LON_ANCHOR", "29.0000"))
-DETECTION_LAT_FRAME_SPAN: float = float(os.getenv("AQUILA_DETECT_LAT_SPAN", "0.0250"))
-DETECTION_LON_FRAME_SPAN: float = float(os.getenv("AQUILA_DETECT_LON_SPAN", "0.0250"))
-DETECTION_ALT_BASE_M: int = int(os.getenv("AQUILA_DETECT_ALT_BASE", "850"))
-DETECTION_ALT_SPAN_M: int = int(os.getenv("AQUILA_DETECT_ALT_SPAN", "900"))
-
 # QR tablo vurgusu / toast (ms)
 QR_ROW_HIGHLIGHT_MS: int = int(os.getenv("AQUILA_QR_HIGHLIGHT_MS", "1800"))
 QR_TOAST_MS: int = int(os.getenv("AQUILA_QR_TOAST_MS", "2200"))
@@ -124,12 +129,5 @@ class Config:
     mavlink_listener_connect_timeout_sec: float = 5.0
     mavlink_listener_reconnect_sec: float = 10.0
 
-    # API
-    api_url: str = "https://httpbin.org/post"
-    api_token: str = "REPLACE_WITH_TOKEN"
-    api_period_sec: float = 1.0
-    api_timeout_sec: float = 2.0
-
     # Runtime
     log_level: str = "INFO"
-    uav_id: str = "AQUILA_01"
