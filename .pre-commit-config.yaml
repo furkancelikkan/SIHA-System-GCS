@@ -12,7 +12,7 @@ repos:
     hooks:
       - id: mypy
         additional_dependencies:
-          - pymavlink==2.4.46
+          - pymavlink==2.4.47
           - types-requests==2.32.0.20241016
         args: [--config-file=pyproject.toml]
 

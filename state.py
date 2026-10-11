@@ -15,6 +15,10 @@ class TelemetryState:
     heading_deg: float | None = None
     mode: str | None = None
     armed: bool | None = None
+    pitch_deg: float | None = None
+    roll_deg: float | None = None
+    battery_pct: float | None = None
+    gps_time_unix_ms: int | None = None  # SYSTEM_TIME (GPS kaynaklı UTC) — telemetri gps_saati
     lock_status: bool = False  # Güvenli iskelet: burada sadece durum alanı tutuluyor.
 
 

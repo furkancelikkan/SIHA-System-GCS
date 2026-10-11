@@ -1,4 +1,4 @@
-import queue
+import os
 import signal
 import socket
 import threading
@@ -8,7 +8,10 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
+import config as app_config
 from actuator_interface import ActuatorInterface, ControlCommand
+from competition_protocol import time_obj_from_ms
+from CompetitionManager import CompetitionManager
 from config import Config
 from control_mapper import ProportionalController, compute_normalized_error
 from logger import setup_logger
@@ -21,11 +24,9 @@ from main_logic import (
 )
 from mavlink_listener import MavlinkListener
 from state import SharedState
-from telemetry_worker import (
-    TelemetryUploader,
-    post_lock_ended_packet,
-    post_lock_success_packet,
-)
+
+# ArduPlane modlarından otonom sayılanlar (doküman 7.1 iha_otonom)
+AUTONOMOUS_MODES = {"AUTO", "GUIDED", "RTL", "LOITER", "CIRCLE", "TAKEOFF", "QLAND"}
 
 
 def draw_telemetry_hud(frame, telemetry: dict) -> None:
@@ -91,18 +92,51 @@ def init_camera(cfg: Config, logger):
     return video_sock
 
 
-def push_latest_snapshot_nonblocking(q: "queue.Queue[dict]", snapshot: dict):
-    try:
-        q.put_nowait(snapshot)
-    except queue.Full:
-        try:
-            q.get_nowait()  # eski snapshot'u at
-        except queue.Empty:
-            pass
-        try:
-            q.put_nowait(snapshot)
-        except queue.Full:
-            pass
+def make_competition_manager(logger) -> CompetitionManager | None:
+    """AQUILA_API_BASE_URL + AQUILA_API_USER/PASS tanımlıysa yarışma sunucusu oturumunu başlatır."""
+    base_url = os.getenv("AQUILA_API_BASE_URL", "").strip()
+    user, password = app_config.competition_credentials()
+    if not (base_url and user and password):
+        logger.warning(
+            "Yarışma sunucusu kapalı: AQUILA_API_BASE_URL / AQUILA_API_USER / AQUILA_API_PASS yok."
+        )
+        return None
+    cm = CompetitionManager(
+        base_url=base_url,
+        log=logger.info,
+        takim_numarasi=app_config.COMPETITION_TEAM_NUMBER,
+    )
+    cm.start_session(user, password)
+    return cm
+
+
+def push_vehicle_state(
+    cm: CompetitionManager,
+    telemetry: dict,
+    locking: bool,
+    box: tuple[int, int, int, int],
+) -> None:
+    """SharedState → yarışma telemetrisi. ``box`` = (x1, y1, w, h); gönderilen X/Y kutu MERKEZİDİR."""
+    mode = str(telemetry.get("mode") or "").split(" ")[0].upper()
+    gps_ms = telemetry.get("gps_time_unix_ms")
+    x1, y1, bw, bh = box
+    cm.update_telemetry_snapshot(
+        enlem=telemetry.get("lat"),
+        boylam=telemetry.get("lon"),
+        irtifa=telemetry.get("alt_m"),
+        dikilme=telemetry.get("pitch_deg") or 0.0,
+        yonelme=telemetry.get("heading_deg") or 0.0,
+        yatis=telemetry.get("roll_deg") or 0.0,
+        hiz=telemetry.get("groundspeed_mps") or 0.0,
+        batarya=telemetry.get("battery_pct"),
+        otonom=1 if mode in AUTONOMOUS_MODES else 0,
+        kilitlenme=1 if locking else 0,
+        hedef_merkez_x=x1 + bw // 2 if locking else 0,
+        hedef_merkez_y=y1 + bh // 2 if locking else 0,
+        hedef_genislik=bw if locking else 0,
+        hedef_yukseklik=bh if locking else 0,
+        gps_saati=time_obj_from_ms(gps_ms, include_day=False) if gps_ms else None,
+    )
 
 
 def main():
@@ -111,7 +145,6 @@ def main():
     shared_state = SharedState()
 
     stop_event = threading.Event()
-    state_queue: queue.Queue[dict] = queue.Queue(maxsize=1)
 
     def _handle_shutdown(signum, frame):
         logger.info("Shutdown signal received: %s", signum)
@@ -120,23 +153,15 @@ def main():
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)
 
-    uploader = TelemetryUploader(
-        state_queue=state_queue,
-        stop_event=stop_event,
-        api_url=cfg.api_url,
-        api_token=cfg.api_token,
-        period_sec=cfg.api_period_sec,
-        timeout_sec=cfg.api_timeout_sec,
-        logger=logger,
-        uav_id=cfg.uav_id,
-    )
-    uploader.start()
+    competition = make_competition_manager(logger)
 
     mavlink_listener = MavlinkListener(
         shared_state=shared_state,
         stop_event=stop_event,
         connection=cfg.mavlink_listener_connection,
-        simulation_mode=True,
+        # Varsayılan: gerçek MAVLink. AQUILA_MAVLINK_SIM=1 → rastgele veri (konum üretmez,
+        # bu yüzden sunucuya geçerli telemetri gitmez).
+        simulation_mode=os.getenv("AQUILA_MAVLINK_SIM", "0") == "1",
         baud=cfg.mavlink_baud,
         connect_timeout_sec=cfg.mavlink_listener_connect_timeout_sec,
         reconnect_sec=cfg.mavlink_listener_reconnect_sec,
@@ -164,36 +189,17 @@ def main():
         )
 
         def _on_lock_acquired() -> None:
-            logger.info("KILITLENME BASARILI - SUNUCUYA PAKET GONDERILIYOR")
-            try:
-                lock_snapshot = shared_state.snapshot()
-                status_code = post_lock_success_packet(
-                    state_snapshot=lock_snapshot,
-                    box_x=box_x,
-                    box_y=box_y,
-                    box_w=box_w,
-                    box_h=box_h,
-                    timeout_sec=cfg.api_timeout_sec,
-                )
-                if status_code != 200:
-                    logger.warning("Lock API POST failed with HTTP %s", status_code)
-            except Exception as exc:
-                logger.warning("Lock API POST exception: %s", exc)
+            # Doküman 8: paket kilit BİTTİKTEN sonra gönderilir; burada sadece log.
+            logger.info("KILITLENME BASARILI (4 sn) - kilit bitince sunucuya bildirilecek.")
 
         def _on_lock_lost(started_wall: float, ended_wall: float) -> None:
-            logger.info("Hedef kaybedildi — kilit bitişi sunucuya iletiliyor.")
-            try:
-                end_snap = shared_state.snapshot()
-                status_code = post_lock_ended_packet(
-                    end_snap,
-                    lock_started_wall=started_wall,
-                    lock_ended_wall=ended_wall,
-                    timeout_sec=cfg.api_timeout_sec,
-                )
-                if status_code != 200:
-                    logger.warning("Lock end API POST failed with HTTP %s", status_code)
-            except Exception as exc:
-                logger.warning("Lock end API exception: %s", exc)
+            logger.info(
+                "Kilit bitti (%.2f s sürdü) - sunucuya kilitlenme bilgisi gönderiliyor.",
+                ended_wall - started_wall,
+            )
+            if competition is not None:
+                # Ayrı thread: video döngüsü HTTP beklemez.
+                competition.send_kilitlenme_bilgisi_async(ended_wall * 1000.0, otonom=True)
 
         fsm = LockOnFsm(fsm_cfg, logger, _on_lock_acquired, _on_lock_lost)
 
@@ -323,9 +329,11 @@ def main():
             )
 
             snapshot = shared_state.snapshot()
-            push_latest_snapshot_nonblocking(state_queue, snapshot)
-
             tel = snapshot.get("telemetry") or {}
+            if competition is not None:
+                locking = track_ok and fsm.state in (LockState.LOCKING, LockState.LOCKED)
+                push_vehicle_state(competition, tel, locking, (x1, y1, x2 - x1, y2 - y1))
+
             draw_telemetry_hud(frame, tel)
 
             if track_ok:
@@ -434,7 +442,8 @@ def main():
     finally:
         stop_event.set()
         mavlink_listener.join(timeout=5.0)
-        uploader.join(timeout=3.0)
+        if competition is not None:
+            competition.shutdown()
 
         if video_sock is not None:
             try:
