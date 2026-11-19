@@ -6,24 +6,24 @@ import time
 
 import cv2
 import numpy as np
-from ultralytics import YOLO
 
 import config as app_config
 from actuator_interface import ActuatorInterface, ControlCommand
 from competition_protocol import time_obj_from_ms
 from CompetitionManager import CompetitionManager
 from config import Config
-from control_mapper import ProportionalController, compute_normalized_error
 from logger import setup_logger
-from main_logic import (
-    LockFsmConfig,
-    LockOnFsm,
-    LockState,
-    hud_style_for_state,
-    update_shared_lock_telemetry,
-)
+from main_logic import LockState, hud_style_for_state, update_shared_lock_telemetry
 from mavlink_listener import MavlinkListener
 from state import SharedState
+from target_tracking import (
+    TargetTracker,
+    TrackResult,
+    controller_from_settings,
+    detect_with_settings,
+    fsm_config_from_settings,
+    load_yolo_model,
+)
 
 # ArduPlane modlarından otonom sayılanlar (doküman 7.1 iha_otonom)
 AUTONOMOUS_MODES = {"AUTO", "GUIDED", "RTL", "LOITER", "CIRCLE", "TAKEOFF", "QLAND"}
@@ -110,16 +110,12 @@ def make_competition_manager(logger) -> CompetitionManager | None:
     return cm
 
 
-def push_vehicle_state(
-    cm: CompetitionManager,
-    telemetry: dict,
-    locking: bool,
-    box: tuple[int, int, int, int],
-) -> None:
-    """SharedState → yarışma telemetrisi. ``box`` = (x1, y1, w, h); gönderilen X/Y kutu MERKEZİDİR."""
+def push_vehicle_state(cm: CompetitionManager, telemetry: dict, track: TrackResult | None) -> None:
+    """SharedState + son takip sonucu → yarışma telemetrisi (hedef X/Y kutu MERKEZİDİR)."""
     mode = str(telemetry.get("mode") or "").split(" ")[0].upper()
     gps_ms = telemetry.get("gps_time_unix_ms")
-    x1, y1, bw, bh = box
+    locking = track is not None and track.locking
+    cx, cy, bw, bh = track.competition_box() if track is not None else (0, 0, 0, 0)
     cm.update_telemetry_snapshot(
         enlem=telemetry.get("lat"),
         boylam=telemetry.get("lon"),
@@ -131,12 +127,57 @@ def push_vehicle_state(
         batarya=telemetry.get("battery_pct"),
         otonom=1 if mode in AUTONOMOUS_MODES else 0,
         kilitlenme=1 if locking else 0,
-        hedef_merkez_x=x1 + bw // 2 if locking else 0,
-        hedef_merkez_y=y1 + bh // 2 if locking else 0,
-        hedef_genislik=bw if locking else 0,
-        hedef_yukseklik=bh if locking else 0,
+        hedef_merkez_x=cx,
+        hedef_merkez_y=cy,
+        hedef_genislik=bw,
+        hedef_yukseklik=bh,
         gps_saati=time_obj_from_ms(gps_ms, include_day=False) if gps_ms else None,
     )
+
+
+def draw_debug_overlay(frame, track: TrackResult, fps: float) -> None:
+    """Hedef kutusu + FSM durumu + hata/komut değerleri (debug penceresi)."""
+    frame_h = frame.shape[0]
+    d = track.detection
+    if d is not None:
+        color, thickness, _banner = hud_style_for_state(track.display_state)
+        cv2.rectangle(frame, (d.x1, d.y1), (d.x2, d.y2), color, thickness)
+        label = "ENEMY_UAV"
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        (lw, lh), bl = cv2.getTextSize(label, font, 0.65, 2)
+        pad = 6
+        band_h = lh + bl + 2 * pad
+        if d.y1 >= band_h:
+            lab_y1, lab_y2, text_y = d.y1 - band_h, d.y1, d.y1 - pad
+        else:
+            lab_y1 = d.y1 + 2
+            lab_y2 = min(frame_h - 1, lab_y1 + band_h)
+            text_y = lab_y1 + lh + pad
+        cv2.rectangle(frame, (d.x1, lab_y1), (d.x1 + lw + 2 * pad, lab_y2), color, -1)
+        cv2.putText(frame, label, (d.x1 + pad, text_y), font, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
+
+    _c, _t, banner = hud_style_for_state(track.display_state)
+    white = (255, 255, 255)
+    lines = [
+        (f"FPS: {fps:.1f}", (20, 35), 0.8, (0, 255, 0)),
+        (f"State: {track.display_state.name} | {banner}", (20, 70), 0.7, white),
+        (f"Area ratio: %{track.target_ratio * 100:.2f}", (20, 100), 0.7, white),
+        (f"ex={track.ex:.2f}, ey={track.ey:.2f}", (20, 130), 0.7, white),
+        (f"yaw={track.yaw_cmd}, pitch={track.pitch_cmd}", (20, 160), 0.7, white),
+    ]
+    for text, org, scale, color in lines:
+        cv2.putText(frame, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2)
+    if track.display_state == LockState.LOCKED:
+        cv2.putText(
+            frame,
+            "LOCK ACTIVE",
+            (20, 230),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1.0,
+            (0, 0, 255),
+            3,
+            cv2.LINE_AA,
+        )
 
 
 def main():
@@ -169,46 +210,37 @@ def main():
     )
     mavlink_listener.start()
 
-    actuator = ActuatorInterface(logger=logger, dry_run=True)
-    controller = ProportionalController(kp_yaw=80.0, kp_pitch=80.0, max_cmd=100)
+    # AQUILA_ACTUATOR_DRY_RUN=1 → komut gönderilmez, sadece log.
+    actuator = ActuatorInterface(logger=logger, dry_run=app_config.ACTUATOR_DRY_RUN)
+
+    def _on_lock_acquired() -> None:
+        # Doküman 8: paket kilit BİTTİKTEN sonra gönderilir; burada sadece log.
+        logger.info("KILITLENME BASARILI - kilit bitince sunucuya bildirilecek.")
+
+    def _on_lock_lost(started_wall: float, ended_wall: float) -> None:
+        logger.info(
+            "Kilit bitti (%.2f s sürdü) - sunucuya kilitlenme bilgisi gönderiliyor.",
+            ended_wall - started_wall,
+        )
+        if competition is not None:
+            # Ayrı thread: video döngüsü HTTP beklemez.
+            competition.send_kilitlenme_bilgisi_async(ended_wall * 1000.0, otonom=True)
+
+    tracker = TargetTracker(
+        fsm_config_from_settings(),
+        controller_from_settings(),
+        on_lock_acquired=_on_lock_acquired,
+        on_lock_lost=_on_lock_lost,
+        logger=logger,
+    )
 
     video_sock = None
 
     try:
         video_sock = init_camera(cfg, logger)
-        # Placeholder ile aynı boyut; gerçek JPEG gelince güncellenir.
-        frame_w, frame_h = 640, 480
-        frame_area = frame_w * frame_h
-
-        min_valid_ratio = 0.05
-        fsm_cfg = LockFsmConfig(
-            lock_required_sec=4.0,
-            lost_grace_sec=0.2,
-            center_tolerance=0.15,
-            min_target_area_ratio=min_valid_ratio,
-        )
-
-        def _on_lock_acquired() -> None:
-            # Doküman 8: paket kilit BİTTİKTEN sonra gönderilir; burada sadece log.
-            logger.info("KILITLENME BASARILI (4 sn) - kilit bitince sunucuya bildirilecek.")
-
-        def _on_lock_lost(started_wall: float, ended_wall: float) -> None:
-            logger.info(
-                "Kilit bitti (%.2f s sürdü) - sunucuya kilitlenme bilgisi gönderiliyor.",
-                ended_wall - started_wall,
-            )
-            if competition is not None:
-                # Ayrı thread: video döngüsü HTTP beklemez.
-                competition.send_kilitlenme_bilgisi_async(ended_wall * 1000.0, otonom=True)
-
-        fsm = LockOnFsm(fsm_cfg, logger, _on_lock_acquired, _on_lock_lost)
-
-        box_x, box_y, box_w, box_h = 0, 0, 0, 0
-        model = YOLO("yolo11n.pt")
-        # COCO: class 4 = airplane (kitap simülasyonu: tek hedef sınıfı).
-        coco_airplane_class_id = 4
-        frame_skip = 3
+        model = load_yolo_model(app_config.YOLO_MODEL_PATH)
         frame_counter = 0
+        last_detection = None
 
         window_name = "Aquila Camera Feed (Debug)"
         cv2.namedWindow(window_name)
@@ -228,211 +260,35 @@ def main():
 
             if frame is None:
                 frame = make_no_signal_frame()
-                frame_h, frame_w = frame.shape[:2]
-            else:
-                frame_h, frame_w = frame.shape[:2]
-            frame_area = frame_w * frame_h
+            frame_h, frame_w = frame.shape[:2]
 
             now = time.time()
-            dt = max(1e-6, now - prev_t)
+            fps = 1.0 / max(1e-6, now - prev_t)
             prev_t = now
-            fps = 1.0 / dt
 
-            run_inference = (frame_counter % frame_skip) == 0
-            frame_counter += 1
-            if run_inference:
-                detected = False
+            if frame_counter % app_config.YOLO_FRAME_SKIP == 0:
                 try:
-                    yolo_results = model(frame, verbose=False)
-                    if yolo_results:
-                        result = yolo_results[0]
-                        names = result.names or {}
-                        boxes = result.boxes
-                        if boxes is not None and boxes.conf is not None and boxes.cls is not None:
-                            best_conf = -1.0
-                            best_coords = None
-                            for i in range(len(boxes)):
-                                cls_id = int(boxes.cls[i].item())
-                                # COCO id + etiket: özel ağırlıklarda sınıf kaymasına karşı çift doğrulama.
-                                cls_label = names.get(cls_id)
-                                if cls_id != coco_airplane_class_id or cls_label != "airplane":
-                                    continue
-                                conf = float(boxes.conf[i].item())
-                                if conf > best_conf:
-                                    xyxy = boxes.xyxy[i].tolist()
-                                    best_conf = conf
-                                    best_coords = xyxy
-                            if best_coords is not None:
-                                x1_det, y1_det, x2_det, y2_det = best_coords
-                                x1_det = max(0, min(int(round(x1_det)), frame_w - 1))
-                                y1_det = max(0, min(int(round(y1_det)), frame_h - 1))
-                                x2_det = max(0, min(int(round(x2_det)), frame_w - 1))
-                                y2_det = max(0, min(int(round(y2_det)), frame_h - 1))
-                                if x2_det > x1_det and y2_det > y1_det:
-                                    box_x = x1_det
-                                    box_y = y1_det
-                                    box_w = x2_det - x1_det
-                                    box_h = y2_det - y1_det
-                                    detected = True
+                    last_detection = detect_with_settings(model, frame)
                 except Exception:
-                    logger.exception(
-                        "YOLO / hedef kutusu isleme hatasi; bu karede hedef yok sayildi."
-                    )
-                # Inference karesinde hedef bulunamazsa hedefi kayip say;
-                # state machine bu karede tolerans surecini dogal olarak baslatir.
-                if not detected:
-                    box_w, box_h = 0, 0
+                    logger.exception("YOLO hatasi; bu karede hedef yok sayildi.")
+                    last_detection = None
+            frame_counter += 1
 
-            track_ok = box_w > 0 and box_h > 0
+            track = tracker.step(now, last_detection, frame_w, frame_h)
+            actuator.send(ControlCommand(yaw_cmd=track.yaw_cmd, pitch_cmd=track.pitch_cmd))
 
-            if track_ok and box_w > 0 and box_h > 0:
-                x1 = max(0, box_x)
-                y1 = max(0, box_y)
-                x2 = min(frame_w - 1, box_x + box_w)
-                y2 = min(frame_h - 1, box_y + box_h)
-            else:
-                x1, y1, x2, y2 = 0, 0, 0, 0
-
-            target_area = max(0, x2 - x1) * max(0, y2 - y1)
-            target_ratio = (target_area / frame_area) if frame_area > 0 else 0.0
-            ex, ey = compute_normalized_error(
-                target_cx=(x1 + x2) / 2.0,
-                target_cy=(y1 + y2) / 2.0,
-                frame_w=frame_w,
-                frame_h=frame_h,
-            )
-
-            now_wall = time.time()
-            display_state = fsm.step(
-                now_wall,
-                track_ok=track_ok,
-                target_ratio=target_ratio,
-                ex=ex,
-                ey=ey,
-            )
-
-            if (
-                display_state in (LockState.SEARCH, LockState.LOST)
-                or fsm.state == LockState.SEARCH
-                or not track_ok
-            ):
-                cmd = ControlCommand(yaw_cmd=0, pitch_cmd=0)
-            else:
-                yaw_cmd, pitch_cmd = controller.compute_commands(ex=ex, ey=ey)
-                cmd = ControlCommand(yaw_cmd=yaw_cmd, pitch_cmd=pitch_cmd)
-            actuator.send(cmd)
-
-            update_shared_lock_telemetry(shared_state, fsm)
+            update_shared_lock_telemetry(shared_state, tracker.fsm)
             shared_state.update_video_metrics(
                 fps=fps,
-                center_error_px=(abs(ex) + abs(ey)) * 0.5 * frame_w,
+                center_error_px=(abs(track.ex) + abs(track.ey)) * 0.5 * frame_w,
             )
 
-            snapshot = shared_state.snapshot()
-            tel = snapshot.get("telemetry") or {}
+            tel = shared_state.snapshot().get("telemetry") or {}
             if competition is not None:
-                locking = track_ok and fsm.state in (LockState.LOCKING, LockState.LOCKED)
-                push_vehicle_state(competition, tel, locking, (x1, y1, x2 - x1, y2 - y1))
+                push_vehicle_state(competition, tel, track)
 
             draw_telemetry_hud(frame, tel)
-
-            if track_ok:
-                box_color_bgr, box_thickness, _banner = hud_style_for_state(display_state)
-                cv2.rectangle(frame, (x1, y1), (x2, y2), box_color_bgr, box_thickness)
-                label = "ENEMY_UAV"
-                lbl_font = cv2.FONT_HERSHEY_SIMPLEX
-                lbl_scale = 0.65
-                lbl_thick = 2
-                (lw, lh), bl = cv2.getTextSize(label, lbl_font, lbl_scale, lbl_thick)
-                pad = 6
-                band_h = lh + bl + 2 * pad
-                if y1 >= band_h:
-                    lab_y2 = y1
-                    lab_y1 = y1 - band_h
-                    text_y = lab_y2 - pad
-                else:
-                    lab_y1 = y1 + 2
-                    lab_y2 = min(frame_h - 1, lab_y1 + band_h)
-                    text_y = lab_y1 + lh + pad
-                cv2.rectangle(
-                    frame,
-                    (x1, lab_y1),
-                    (x1 + lw + 2 * pad, lab_y2),
-                    box_color_bgr,
-                    -1,
-                )
-                cv2.putText(
-                    frame,
-                    label,
-                    (x1 + pad, text_y),
-                    lbl_font,
-                    lbl_scale,
-                    (255, 255, 255),
-                    lbl_thick,
-                    cv2.LINE_AA,
-                )
-
-            cv2.putText(
-                frame, f"FPS: {fps:.1f}", (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2
-            )
-            _bc, _bt, state_banner = hud_style_for_state(display_state)
-            cv2.putText(
-                frame,
-                f"State: {display_state.name} | {state_banner}",
-                (20, 70),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
-                (255, 255, 255),
-                2,
-            )
-            if display_state == LockState.LOCKED:
-                cv2.putText(
-                    frame,
-                    "LOCK ACTIVE",
-                    (20, 230),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    1.0,
-                    (0, 0, 255),
-                    3,
-                    cv2.LINE_AA,
-                )
-            cv2.putText(
-                frame,
-                f"Area ratio: %{target_ratio * 100:.2f}",
-                (20, 100),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
-                (255, 255, 255),
-                2,
-            )
-            cv2.putText(
-                frame,
-                f"ex={ex:.2f}, ey={ey:.2f}",
-                (20, 130),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
-                (255, 255, 255),
-                2,
-            )
-            cv2.putText(
-                frame,
-                f"yaw={cmd.yaw_cmd}, pitch={cmd.pitch_cmd}",
-                (20, 160),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
-                (255, 255, 255),
-                2,
-            )
-            cv2.putText(
-                frame,
-                "YOLO target: airplane (COCO class 4) -> track as ENEMY_UAV",
-                (20, 195),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (180, 220, 180),
-                2,
-            )
-
+            draw_debug_overlay(frame, track, fps)
             cv2.imshow(window_name, frame)
 
             key = cv2.waitKey(1) & 0xFF
@@ -442,6 +298,7 @@ def main():
     finally:
         stop_event.set()
         mavlink_listener.join(timeout=5.0)
+        actuator.close()
         if competition is not None:
             competition.shutdown()
 

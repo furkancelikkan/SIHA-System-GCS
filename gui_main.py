@@ -1,17 +1,13 @@
 import json
 import logging
-import math
 import os
-import socket
 import sys
 import time
 from pathlib import Path
 
-import cv2
-import numpy as np
 from pymavlink import mavutil
-from PySide6.QtCore import QDateTime, QObject, Qt, QThread, QTime, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QDateTime, Qt, QTime, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWidgets import (
     QApplication,
@@ -36,7 +32,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from ultralytics import YOLO
 
 try:
     from PySide6.QtWebEngineCore import QWebEngineSettings
@@ -49,626 +44,26 @@ except ImportError:
     WEBENGINE_AVAILABLE = False
 
 import config
+from actuator_interface import ActuatorInterface, ControlCommand
 from CompetitionManager import CompetitionManager
+from gcs.log_bridge import QtLogHandler, StreamToLogger, UiLogEmitter
+from gcs.map_bridge import MapBridge
+from gcs.styles import GCS_STYLESHEET
+from gcs.workers import TelemetryThread, VideoThread
+from geo_utils import (
+    first_number,
+    haversine_m,
+    hss_threat_zone_id,
+    hss_zone_to_normalized,
+    latlon_in_bounds,
+    nearest_point,
+    polyline_in_bounds,
+    trim_polyline_start,
+)
 from hss_corridor_pathfinding import compute_hss_corridor_overlay
 from logger import setup_gcs_logging
 from mavlink_payloads import command_long_arm_disarm_send, set_position_target_global_int_send
-
-
-class UiLogEmitter(QObject):
-    log_signal = Signal(str, str, str)
-
-
-class MapBridge(QObject):
-    telemetryChanged = Signal(float, float, float, str)
-    hssChanged = Signal(str)
-    geofenceChanged = Signal(float, float, float, float)
-    waypointChanged = Signal(str)
-    predictionOverlayChanged = Signal(str)
-    dataFlowChanged = Signal(bool)
-    logSignal = Signal(str)
-
-    @Slot(str)
-    def jsLog(self, message):
-        msg = str(message)
-        logging.getLogger("AquilaGCS").info("[Leaflet] %s", msg)
-        self.logSignal.emit(msg)
-
-
-class QtLogHandler(logging.Handler):
-    def __init__(self, emitter):
-        super().__init__()
-        self.emitter = emitter
-
-    def emit(self, record):
-        try:
-            ts = time.strftime("%H:%M:%S", time.localtime(record.created))
-            level = record.levelname.upper()
-            module = record.name
-            msg = record.getMessage()
-            line = f"[{ts} | {level}] {module} | {msg}"
-            self.emitter.log_signal.emit(line, level, msg)
-        except Exception:
-            pass
-
-
-class StreamToLogger:
-    def __init__(self, logger, level):
-        self.logger = logger
-        self.level = level
-        self._buffer = ""
-
-    def write(self, text):
-        if not text:
-            return
-        self._buffer += text
-        while "\n" in self._buffer:
-            line, self._buffer = self._buffer.split("\n", 1)
-            line = line.strip()
-            if line:
-                self.logger.log(self.level, line)
-
-    def flush(self):
-        if self._buffer.strip():
-            self.logger.log(self.level, self._buffer.strip())
-        self._buffer = ""
-
-
-class HssRadarWidget(QWidget):
-    """HSS yasaklı bölge noktalarını normalize koordinatlarla çizer."""
-
-    def __init__(self):
-        super().__init__()
-        self._zones = []
-        self._boundary_padding = 16
-        self._zoom_scale = 1.0
-        self._zoom_min = 0.5
-        self._zoom_max = 6.0
-        self._zoom_step = 1.15
-        self._flight_bounds = None
-        self._track_history = []
-        self._waypoints = []
-        self._aircraft_state = {"lat": None, "lon": None, "heading": 0.0, "mode": ""}
-        self.setMinimumHeight(220)
-
-    def set_zones(self, zones):
-        self._zones = zones or []
-        self.update()
-
-    def set_zoom_scale(self, zoom_scale):
-        self._zoom_scale = max(self._zoom_min, min(self._zoom_max, float(zoom_scale)))
-        self.update()
-
-    def set_flight_bounds(self, bounds):
-        self._flight_bounds = dict(bounds or {})
-        self.update()
-
-    def set_track_history(self, history_points):
-        self._track_history = list(history_points or [])
-        self.update()
-
-    def set_waypoints(self, waypoints):
-        self._waypoints = list(waypoints or [])
-        self.update()
-
-    def set_aircraft_state(self, lat, lon, heading, mode_text):
-        self._aircraft_state = {
-            "lat": lat,
-            "lon": lon,
-            "heading": float(heading or 0.0),
-            "mode": str(mode_text or ""),
-        }
-        self.update()
-
-    def _geo_to_pixel(self, lat, lon, boundary_rect):
-        if not self._flight_bounds:
-            return None
-        b = self._flight_bounds
-        try:
-            lat = float(lat)
-            lon = float(lon)
-            min_lat = float(b["min_lat"])
-            max_lat = float(b["max_lat"])
-            min_lon = float(b["min_lon"])
-            max_lon = float(b["max_lon"])
-        except (TypeError, ValueError, KeyError):
-            return None
-        lat_span = max(1e-9, max_lat - min_lat)
-        lon_span = max(1e-9, max_lon - min_lon)
-        xn = ((lon - min_lon) / lon_span) * 2.0 - 1.0
-        yn = ((lat - min_lat) / lat_span) * 2.0 - 1.0
-        xn = max(-1.0, min(1.0, xn))
-        yn = max(-1.0, min(1.0, yn))
-        cx, cy = boundary_rect.center().x(), boundary_rect.center().y()
-        half_w = (boundary_rect.width() * 0.5) * self._zoom_scale
-        half_h = (boundary_rect.height() * 0.5) * self._zoom_scale
-        px = cx + (xn * half_w)
-        py = cy - (yn * half_h)
-        return px, py
-
-    def wheelEvent(self, event):
-        delta = event.angleDelta().y()
-        if delta > 0:
-            self.set_zoom_scale(self._zoom_scale * self._zoom_step)
-        elif delta < 0:
-            self.set_zoom_scale(self._zoom_scale / self._zoom_step)
-        event.accept()
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.fillRect(self.rect(), QColor("#102030"))
-
-        boundary_rect = self.rect().adjusted(
-            self._boundary_padding,
-            self._boundary_padding,
-            -self._boundary_padding,
-            -self._boundary_padding,
-        )
-        cx, cy = boundary_rect.center().x(), boundary_rect.center().y()
-        radius = min(boundary_rect.width(), boundary_rect.height()) * 0.5
-        scaled_half_w = (boundary_rect.width() * 0.5) * self._zoom_scale
-        scaled_half_h = (boundary_rect.height() * 0.5) * self._zoom_scale
-        scaled_radius = radius * self._zoom_scale
-
-        # Görsel yerine taktik katman: grid + geofence + rota + HSS
-        grid_pen = QPen(QColor("#2f4564"))
-        grid_pen.setWidth(1)
-        painter.setPen(grid_pen)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawEllipse(boundary_rect.center(), int(radius * 0.9), int(radius * 0.9))
-        painter.drawEllipse(boundary_rect.center(), int(radius * 0.6), int(radius * 0.6))
-        painter.drawEllipse(boundary_rect.center(), int(radius * 0.3), int(radius * 0.3))
-        painter.drawLine(int(cx - radius), int(cy), int(cx + radius), int(cy))
-        painter.drawLine(int(cx), int(cy - radius), int(cx), int(cy + radius))
-        # Daha okunaklı taktik alan için ek grid çizgileri
-        for idx in range(1, 4):
-            x = boundary_rect.left() + (boundary_rect.width() * idx) / 4.0
-            y = boundary_rect.top() + (boundary_rect.height() * idx) / 4.0
-            painter.drawLine(int(x), boundary_rect.top(), int(x), boundary_rect.bottom())
-            painter.drawLine(boundary_rect.left(), int(y), boundary_rect.right(), int(y))
-
-        painter.save()
-        painter.setClipRect(boundary_rect)
-        if len(self._track_history) >= 2:
-            points = []
-            for lat, lon in self._track_history:
-                px_py = self._geo_to_pixel(lat, lon, boundary_rect)
-                if px_py is not None:
-                    points.append(px_py)
-            if len(points) >= 2:
-                painter.setPen(QPen(QColor("#b5179e"), 3))
-                for idx in range(1, len(points)):
-                    p1 = points[idx - 1]
-                    p2 = points[idx]
-                    painter.drawLine(int(p1[0]), int(p1[1]), int(p2[0]), int(p2[1]))
-                p_end = points[-1]
-                painter.setBrush(QBrush(QColor("#2dd4bf")))
-                painter.setPen(QPen(QColor("#2dd4bf"), 1))
-                painter.drawEllipse(int(p_end[0] - 4), int(p_end[1] - 4), 8, 8)
-
-        waypoint_pixels = []
-        for wp in self._waypoints:
-            if not isinstance(wp, dict):
-                continue
-            px_py = self._geo_to_pixel(wp.get("lat"), wp.get("lon"), boundary_rect)
-            if px_py is None:
-                continue
-            waypoint_pixels.append(px_py)
-            wx, wy = px_py
-            painter.setPen(QPen(QColor("#ffd166"), 2))
-            painter.setBrush(QBrush(QColor(255, 209, 102, 70)))
-            painter.drawEllipse(int(wx - 6), int(wy - 6), 12, 12)
-            painter.drawText(int(wx + 8), int(wy - 8), "WP")
-
-        if len(waypoint_pixels) >= 2:
-            painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
-            for idx in range(1, len(waypoint_pixels)):
-                p1 = waypoint_pixels[idx - 1]
-                p2 = waypoint_pixels[idx]
-                painter.drawLine(int(p1[0]), int(p1[1]), int(p2[0]), int(p2[1]))
-
-        for zone in self._zones:
-            zx = float(zone.get("x", 0.0))
-            zy = float(zone.get("y", 0.0))
-            zr = float(zone.get("r", 0.04))
-            px = cx + (max(-1.0, min(1.0, zx)) * scaled_half_w)
-            py = cy - (max(-1.0, min(1.0, zy)) * scaled_half_h)
-            pr = max(3.0, min(scaled_radius * 0.5, zr * scaled_radius))
-            painter.setPen(QPen(QColor("#ff6b6b"), 1))
-            painter.setBrush(QBrush(QColor(255, 0, 0, 80)))
-            painter.drawEllipse(int(px - pr), int(py - pr), int(pr * 2), int(pr * 2))
-
-        ac_lat = self._aircraft_state.get("lat")
-        ac_lon = self._aircraft_state.get("lon")
-        ac_px_py = self._geo_to_pixel(ac_lat, ac_lon, boundary_rect)
-        if ac_px_py is not None:
-            ax, ay = ac_px_py
-            painter.setPen(QPen(QColor("#ff4d4f"), 2))
-            painter.drawLine(int(ax - 8), int(ay), int(ax + 8), int(ay))
-            painter.drawLine(int(ax), int(ay - 8), int(ax), int(ay + 8))
-            if waypoint_pixels:
-                twx, twy = waypoint_pixels[-1]
-                painter.setPen(QPen(QColor("#90e0ef"), 2))
-                painter.drawLine(int(ax), int(ay), int(twx), int(twy))
-            mode = self._aircraft_state.get("mode", "")
-            if mode:
-                painter.setPen(QPen(QColor("#8ecae6"), 1))
-                painter.setBrush(QBrush(QColor(20, 40, 70, 180)))
-                painter.drawRoundedRect(int(ax + 10), int(ay - 18), 86, 18, 4, 4)
-                painter.drawText(int(ax + 14), int(ay - 5), f"{mode}")
-        painter.restore()
-
-        painter.setPen(QPen(QColor("#ff4d4f"), 2))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRect(boundary_rect)
-
-        painter.setPen(QColor("#8ecae6"))
-        painter.setFont(QFont("Segoe UI", 9, QFont.Bold))
-        painter.drawText(10, 20, "HSS RADAR")
-        painter.drawText(10, 38, "Flight Area Boundary")
-        painter.drawText(10, 56, f"Zoom: x{self._zoom_scale:.2f}")
-        painter.drawText(10, self.height() - 10, f"Zones: {len(self._zones)}")
-        if self._flight_bounds:
-            b = self._flight_bounds
-            painter.setFont(QFont("Segoe UI", 8))
-            painter.drawText(
-                boundary_rect.left() + 4, boundary_rect.top() - 4, f"LAT {b['max_lat']:.6f}"
-            )
-            painter.drawText(
-                boundary_rect.left() + 4, boundary_rect.bottom() + 14, f"LAT {b['min_lat']:.6f}"
-            )
-            painter.drawText(
-                boundary_rect.left() + 4, boundary_rect.bottom() + 28, f"LON {b['min_lon']:.6f}"
-            )
-            painter.drawText(
-                boundary_rect.right() - 120, boundary_rect.bottom() + 28, f"LON {b['max_lon']:.6f}"
-            )
-
-
-# --- ARKA PLAN İŞÇİSİ (KAMERA VE YOLO BURADA ÇALIŞACAK) ---
-class VideoThread(QThread):
-    change_pixmap_signal = Signal(QImage)  # Ekrana görüntü basma sinyali
-    log_signal = Signal(str)  # Terminale log basma sinyali
-    detection_signal = Signal(object)  # Tespit verisini UI'a iletir
-    qr_data_signal = Signal(str)  # QR verisini asenkron iletir
-
-    def __init__(self):
-        super().__init__()
-        self.ai_enabled = False
-        self.smoothed_target_center = None
-        self.tracking_alpha = 0.25
-        self.telemetry_data = {}
-        self.qr_detector = cv2.QRCodeDetector()
-        self.last_qr_data = ""
-
-    def run(self):
-        self.log_signal.emit(
-            f"[SİSTEM] Video UDP alıcısı başlatılıyor ({config.UDP_BIND_HOST}:{config.VIDEO_STREAM_UDP_PORT})..."
-        )
-        video_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        video_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        video_sock.bind((config.UDP_BIND_HOST, config.VIDEO_STREAM_UDP_PORT))
-        video_sock.settimeout(config.VIDEO_SOCKET_TIMEOUT_SEC)
-        last_frame_time = time.monotonic()
-
-        try:
-            model = YOLO("yolo11n.pt")
-            self.log_signal.emit("[SİSTEM] YOLOv11 modeli başarıyla yüklendi: yolo11n.pt")
-        except Exception as e:
-            self.log_signal.emit(f"[HATA] YOLOv11 modeli yüklenemedi: {e}")
-            video_sock.close()
-            return
-
-        self.log_signal.emit("[SİSTEM] Kamera aktif. Hedef tespit döngüsü devrede.")
-
-        lock_color = (0, 0, 255)
-
-        def draw_fpv_osd(img):
-            h, w = img.shape[:2]
-            margin_x, margin_y = 40, 40
-            osd_font = cv2.FONT_HERSHEY_SIMPLEX
-            osd_scale = 0.5
-            osd_thickness = 1
-            osd_color = (0, 255, 0)
-            usable_h = max(1, h - 2 * margin_y)
-            line_h = 18
-
-            def clamp_text_x(text, desired_x):
-                (tw_local, _), _ = cv2.getTextSize(text, osd_font, osd_scale, osd_thickness)
-                return max(margin_x, min(desired_x, w - margin_x - tw_local))
-
-            def clamp_text_y(desired_y):
-                return max(margin_y, min(desired_y, h - margin_y))
-
-            top_y = clamp_text_y(margin_y)
-            cv2.putText(
-                img,
-                "SATS: 17",
-                (clamp_text_x("SATS: 17", margin_x), top_y),
-                osd_font,
-                osd_scale,
-                osd_color,
-                osd_thickness,
-                cv2.LINE_AA,
-            )
-            strip = "| NW | N | NE |"
-            (tw, _), _ = cv2.getTextSize(strip, osd_font, osd_scale, osd_thickness)
-            cv2.putText(
-                img,
-                strip,
-                (clamp_text_x(strip, (w - tw) // 2), top_y),
-                osd_font,
-                osd_scale,
-                osd_color,
-                osd_thickness,
-                cv2.LINE_AA,
-            )
-            hdg_line = "HDG: 61°"
-            (tw_hdg, _), _ = cv2.getTextSize(hdg_line, osd_font, osd_scale, osd_thickness)
-            cv2.putText(
-                img,
-                hdg_line,
-                (clamp_text_x(hdg_line, (w - tw_hdg) // 2), clamp_text_y(top_y + line_h)),
-                osd_font,
-                osd_scale,
-                osd_color,
-                osd_thickness,
-                cv2.LINE_AA,
-            )
-            y_base = clamp_text_y(margin_y + usable_h)
-            cv2.putText(
-                img,
-                "16.5 V",
-                (clamp_text_x("16.5 V", margin_x), clamp_text_y(y_base - 2 * line_h)),
-                osd_font,
-                osd_scale,
-                osd_color,
-                osd_thickness,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                img,
-                "0.0 A",
-                (clamp_text_x("0.0 A", margin_x), clamp_text_y(y_base - line_h)),
-                osd_font,
-                osd_scale,
-                osd_color,
-                osd_thickness,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                img,
-                "1200 mAh",
-                (clamp_text_x("1200 mAh", margin_x), y_base),
-                osd_font,
-                osd_scale,
-                osd_color,
-                osd_thickness,
-                cv2.LINE_AA,
-            )
-            coords = "LAT: 38.7013900   LON: 27.4541222"
-            (tw_coords, _), _ = cv2.getTextSize(coords, osd_font, osd_scale, osd_thickness)
-            cv2.putText(
-                img,
-                coords,
-                (clamp_text_x(coords, (w - tw_coords) // 2), clamp_text_y(h - margin_y)),
-                osd_font,
-                osd_scale,
-                osd_color,
-                osd_thickness,
-                cv2.LINE_AA,
-            )
-
-        while True:
-            frame = None
-            try:
-                data, _addr = video_sock.recvfrom(config.VIDEO_RECV_MAX_BYTES)
-                if data:
-                    frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if frame is not None:
-                        last_frame_time = time.monotonic()
-            except TimeoutError:
-                pass
-            except OSError:
-                break
-
-            if frame is None:
-                black_w, black_h = config.VIDEO_DISPLAY_WIDTH, config.VIDEO_DISPLAY_HEIGHT
-                frame = np.zeros((black_h, black_w, 3), dtype=np.uint8)
-                if (time.monotonic() - last_frame_time) > config.VIDEO_FRAME_STALE_SEC:
-                    cv2.putText(
-                        frame,
-                        f"VIDEO DISCONNECTED (UDP {config.VIDEO_STREAM_UDP_PORT})",
-                        (130, 290),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7,
-                        (0, 0, 255),
-                        2,
-                        cv2.LINE_AA,
-                    )
-
-            if frame is not None:
-                try:
-                    qr_data, _points, _straight_qrcode = self.qr_detector.detectAndDecode(frame)
-                except Exception:
-                    logging.getLogger("AquilaGCS").exception("QR decode hatasi; kare atlandi.")
-                    qr_data = ""
-                qr_data = (qr_data or "").strip()
-                if qr_data != self.last_qr_data:
-                    self.last_qr_data = qr_data
-                    self.qr_data_signal.emit(qr_data)
-
-                target_detected = False
-                target_center = None
-
-                if self.ai_enabled:
-                    try:
-                        results = model.predict(frame, conf=config.YOLO_CONFIDENCE, verbose=False)
-                    except Exception:
-                        logging.getLogger("AquilaGCS").exception(
-                            "YOLO predict hatasi; bu karede AI atlandi."
-                        )
-                        results = []
-
-                    for result in results:
-                        boxes = result.boxes
-                        if boxes is None:
-                            continue
-
-                        for box in boxes:
-                            x1, y1, x2, y2 = box.xyxy[0].tolist()
-                            x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
-                            target_detected = True
-                            raw_center = ((x1 + x2) // 2, (y1 + y2) // 2)
-                            if self.smoothed_target_center is None:
-                                self.smoothed_target_center = raw_center
-                            else:
-                                sx, sy = self.smoothed_target_center
-                                rx, ry = raw_center
-                                alpha = self.tracking_alpha
-                                self.smoothed_target_center = (
-                                    int((1 - alpha) * sx + alpha * rx),
-                                    int((1 - alpha) * sy + alpha * ry),
-                                )
-                            target_center = self.smoothed_target_center
-                            cx, cy = target_center
-                            h_frame, w_frame = frame.shape[:2]
-                            hud_color = lock_color
-                            frame_center = (w_frame // 2, h_frame // 2)
-                            conf = float(box.conf[0].item() if box.conf is not None else 0.0)
-                            conf_percent = max(0, min(100, int(conf * 100)))
-
-                            cv2.rectangle(frame, (x1, y1), (x2, y2), hud_color, 1)
-                            cv2.line(frame, frame_center, (cx, cy), hud_color, 1)
-                            cv2.line(frame, (cx - 6, cy), (cx + 6, cy), hud_color, 1)
-                            cv2.line(frame, (cx, cy - 6), (cx, cy + 6), hud_color, 1)
-                            cv2.circle(frame, (cx, cy), 2, hud_color, -1)
-
-                            text_x = min(w_frame - 190, x2 + 8)
-                            text_y = max(24, y1 - 10)
-                            alt_m = float(self.telemetry_data.get("alt", 0.0))
-                            if alt_m > 0:
-                                dx = cx - frame_center[0]
-                                dy = cy - frame_center[1]
-                                offset_ratio = math.hypot(dx, dy) / max(
-                                    1.0, math.hypot(frame_center[0], frame_center[1])
-                                )
-                                horizontal_m = alt_m * offset_ratio * 2.2
-                                target_range = int(max(1.0, math.hypot(alt_m, horizontal_m)))
-                                range_text = f"RANGE: {target_range}m"
-                            else:
-                                range_text = "RANGE: ---m"
-                            telemetry_lines = [
-                                "TGT_LOCK: ACTIVE",
-                                range_text,
-                                f"CONF: %{conf_percent}",
-                            ]
-                            for i, line in enumerate(telemetry_lines):
-                                cv2.putText(
-                                    frame,
-                                    line,
-                                    (text_x, text_y + i * 16),
-                                    cv2.FONT_HERSHEY_SIMPLEX,
-                                    0.45,
-                                    hud_color,
-                                    1,
-                                    cv2.LINE_AA,
-                                )
-                if not target_detected:
-                    self.smoothed_target_center = None
-
-                h_frame, w_frame = frame.shape[:2]
-                detection_payload = {
-                    "detected": target_detected,
-                    "center": target_center,
-                    "frame_size": (w_frame, h_frame),
-                }
-                self.detection_signal.emit(detection_payload)
-
-                try:
-                    draw_fpv_osd(frame)
-
-                    # Görüntüyü AQUILA arayüz formatına çevir
-                    rgb_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    h, w, ch = rgb_image.shape
-                    bytes_per_line = ch * w
-                    convert_to_Qt_format = QImage(
-                        rgb_image.data, w, h, bytes_per_line, QImage.Format_RGB888
-                    )
-
-                    # Görüntüyü HUD ekranına sığacak şekilde pürüzsüz ölçekle
-                    p = convert_to_Qt_format.scaled(
-                        config.VIDEO_DISPLAY_WIDTH,
-                        config.VIDEO_DISPLAY_HEIGHT,
-                        Qt.KeepAspectRatio,
-                        Qt.SmoothTransformation,
-                    )
-                    self.change_pixmap_signal.emit(p)
-                except Exception:
-                    logging.getLogger("AquilaGCS").exception(
-                        "VideoThread: OSD/Qt donusumu veya sinyal hatasi; dongu surer."
-                    )
-        try:
-            video_sock.close()
-        except OSError:
-            pass
-
-
-class TelemetryThread(QThread):
-    """Unity telemetrisini UDP üzerinden okur; arayüz donmaz (port config.TELEMETRY_UDP_PORT)."""
-
-    telemetry_signal = Signal(dict)
-    connection_signal = Signal(bool)
-    log_signal = Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.is_connected = False
-        self.last_packet_ts = 0.0
-
-    def run(self):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((config.UDP_BIND_HOST, config.TELEMETRY_UDP_PORT))
-        sock.settimeout(config.TELEMETRY_SOCKET_TIMEOUT_SEC)
-
-        while True:
-            try:
-                data, _addr = sock.recvfrom(config.TELEMETRY_RECV_MAX_BYTES)
-                if not data:
-                    continue
-
-                payload = json.loads(data.decode("utf-8"))
-                if not isinstance(payload, dict):
-                    continue
-
-                if not self.is_connected:
-                    self.is_connected = True
-                    self.connection_signal.emit(True)
-
-                self.last_packet_ts = time.monotonic()
-                self.telemetry_signal.emit(payload)
-            except TimeoutError:
-                if (
-                    self.is_connected
-                    and (time.monotonic() - self.last_packet_ts) > config.TELEMETRY_LINK_DEAD_SEC
-                ):
-                    self.is_connected = False
-                    self.connection_signal.emit(False)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                continue
-            except OSError:
-                break
-            except Exception as exc:
-                logging.getLogger("AquilaGCS").exception(
-                    "TelemetryThread: beklenmeyen hata (dongu surer): %s", exc
-                )
-                time.sleep(0.05)
-        try:
-            sock.close()
-        except OSError:
-            pass
+from target_tracking import TrackResult
 
 
 # --- ANA ARAYÜZ (KOMUTA MERKEZİ VİTRİNİ) ---
@@ -684,7 +79,7 @@ class AquilaGCS(QMainWindow):
         self.ai_tracking_active = False
         self.server_online = False
         self.server_time_offset_ms = None
-        self.last_control_sent = (None, None)
+        self.latest_track: TrackResult | None = None
         self.latest_qr_data = ""
         self.competition_manager = None
         self._qr_highlight_rows = set()
@@ -721,8 +116,10 @@ class AquilaGCS(QMainWindow):
         self._guided_route_points = []
         self._guided_route_idx = 0
         self._tts_engine = None
-        self.control_addr = config.control_udp_addr()
-        self.control_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Gimbal / Unity kontrol komutları — main.py ile aynı katman (AQUILA_ACTUATOR_DRY_RUN=1 → gönderme)
+        self.actuator = ActuatorInterface(
+            logging.getLogger("AquilaGCS"), dry_run=config.ACTUATOR_DRY_RUN
+        )
         self.master = mavutil.mavlink_connection(config.mavlink_out_connection())
         self.master.target_system = config.MAVLINK_TARGET_SYSTEM
         self.master.target_component = config.MAVLINK_TARGET_COMPONENT
@@ -732,258 +129,7 @@ class AquilaGCS(QMainWindow):
         self.resize(config.GCS_WINDOW_WIDTH, config.GCS_WINDOW_HEIGHT)
 
         # Modern dark-navy tema
-        self.setStyleSheet("""
-            QMainWindow, QWidget {
-                background-color: #0d1b2a;
-                color: #e0e1dd;
-                font-family: 'Segoe UI', 'Consolas', sans-serif;
-            }
-            QGroupBox {
-                border: 1px solid #415a77;
-                border-radius: 10px;
-                background-color: #1b263b;
-                margin-top: 12px;
-                padding-top: 10px;
-                font-size: 13px;
-                font-weight: bold;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 12px;
-                padding: 0 4px 0 4px;
-                color: #e0e1dd;
-            }
-            QFrame#headerBar {
-                background-color: #1b263b;
-                border: 1px solid #415a77;
-                border-radius: 12px;
-            }
-            QLabel#titleMain {
-                color: #e0e1dd;
-                font-size: 14px;
-                font-weight: bold;
-            }
-            QLabel#titleSub {
-                color: #fca311;
-                font-size: 9px;
-                letter-spacing: 1px;
-            }
-            QLabel#statusLabel {
-                color: #8ecae6;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            QLabel#hssStatusLabel {
-                color: #8ecae6;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            QLabel#clockLabel {
-                color: #fca311;
-                font-size: 14px;
-                font-weight: bold;
-            }
-            QLabel#serverStatusLabel {
-                color: #e0e1dd;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            QLabel#serverIndicator {
-                background-color: #d00000;
-                border: 1px solid #ff6b6b;
-                border-radius: 6px;
-                min-width: 12px;
-                max-width: 12px;
-                min-height: 12px;
-                max-height: 12px;
-            }
-            QLabel.metricLabel {
-                color: #e0e1dd;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QProgressBar {
-                border: 1px solid #415a77;
-                border-radius: 8px;
-                text-align: center;
-                color: #e0e1dd;
-                background-color: #0d1b2a;
-                height: 20px;
-                font-weight: bold;
-            }
-            QProgressBar::chunk {
-                background-color: #fca311;
-            }
-            QLCDNumber {
-                border: 1px solid #415a77;
-                border-radius: 8px;
-                background-color: #0d1b2a;
-                color: #8ecae6;
-            }
-            QDial {
-                background-color: #1b263b;
-            }
-            QTextEdit {
-                background-color: #0d1b2a;
-                color: #e0e1dd;
-                border: 1px solid #415a77;
-                border-radius: 10px;
-                font-size: 13px;
-            }
-            QTextEdit#telemetryLogView {
-                background-color: #020409;
-                color: #ffffff;
-                border: 1px solid #415a77;
-                border-radius: 10px;
-                font-family: Consolas, 'Courier New', monospace;
-                font-size: 12px;
-            }
-            QPushButton {
-                background-color: #415a77;
-                color: #e0e1dd;
-                border: none;
-                border-radius: 10px;
-                padding: 7px 9px;
-                font-size: 11px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #778da9;
-                color: #ffffff;
-            }
-            QPushButton#dangerButton {
-                background-color: #9d0208;
-                color: #fff0f0;
-            }
-            QPushButton#dangerButton:hover {
-                background-color: #d00000;
-            }
-            QPushButton#accentButton {
-                background-color: #fca311;
-                color: #102030;
-            }
-            QPushButton#accentButton:hover {
-                background-color: #ffba42;
-            }
-            QPushButton#modeButton, QPushButton#altitudeButton {
-                background-color: #25364f;
-                color: #e0e1dd;
-                border: 1px solid #415a77;
-                border-radius: 8px;
-                padding: 6px 8px;
-                font-size: 11px;
-                font-weight: 700;
-            }
-            QPushButton#modeButton:hover, QPushButton#altitudeButton:hover {
-                background-color: #2f4564;
-                border-color: #5d7ea8;
-            }
-            QPushButton#modeButton:checked, QPushButton#altitudeButton:checked {
-                background-color: #00b4d8;
-                color: #102030;
-                border: 1px solid #4cc9f0;
-            }
-            QLabel#connectionText {
-                color: #8ecae6;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            QLabel#connectionIndicator {
-                background-color: #d00000;
-                border: 1px solid #ff6b6b;
-                border-radius: 6px;
-                min-width: 12px;
-                max-width: 12px;
-                min-height: 12px;
-                max-height: 12px;
-            }
-            QScrollArea#rightScrollArea {
-                border: none;
-                background-color: transparent;
-            }
-            QTabWidget::pane {
-                border: 1px solid #415a77;
-                border-radius: 10px;
-                background-color: #0d1b2a;
-                margin-top: 4px;
-            }
-            QTabBar::tab {
-                background: #1b263b;
-                color: #8ecae6;
-                border: 1px solid #415a77;
-                border-bottom: none;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                padding: 7px 12px;
-                margin-right: 4px;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            QTabBar::tab:selected {
-                background: #25364f;
-                color: #00b4d8;
-            }
-            QTabBar::tab:hover:!selected {
-                background: #23344d;
-                color: #b7d4e8;
-            }
-            QLabel.dynamicData {
-                color: #8ecae6;
-                font-size: 12px;
-                font-weight: 600;
-                padding: 2px 0px;
-            }
-            QPushButton#leftArmButton {
-                background-color: #fca311;
-                color: #102030;
-                border: 1px solid #ffba42;
-                border-radius: 11px;
-                padding: 14px 12px;
-                font-size: 16px;
-                font-weight: 800;
-            }
-            QPushButton#leftArmButton:hover {
-                background-color: #ffba42;
-            }
-            QTableWidget#enemyTable {
-                background-color: #102030;
-                border: 1px solid #415a77;
-                border-radius: 10px;
-                gridline-color: #2f4564;
-                color: #00d084;
-                selection-background-color: #25364f;
-                selection-color: #fca311;
-            }
-            QHeaderView::section {
-                background-color: #1b263b;
-                color: #fca311;
-                border: none;
-                border-bottom: 1px solid #415a77;
-                padding: 5px;
-                font-size: 11px;
-                font-weight: 700;
-            }
-            QScrollBar:vertical {
-                background: #102030;
-                width: 12px;
-                margin: 2px;
-                border-radius: 6px;
-            }
-            QScrollBar::handle:vertical {
-                background: #415a77;
-                min-height: 28px;
-                border-radius: 6px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #5d7ea8;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-                background: transparent;
-            }
-        """)
+        self.setStyleSheet(GCS_STYLESHEET)
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -1001,7 +147,9 @@ class AquilaGCS(QMainWindow):
         header_layout.setSpacing(8)
 
         logo_label = QLabel()
-        logo_pixmap = QPixmap("logo_aquila.jpeg")
+        logo_pixmap = QPixmap(
+            str(Path(__file__).resolve().parent / "resources" / "logo_aquila.jpeg")
+        )
         if not logo_pixmap.isNull():
             logo_label.setPixmap(
                 logo_pixmap.scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -1395,13 +543,14 @@ class AquilaGCS(QMainWindow):
         right_layout.addWidget(right_scroll)
 
         # --- SİSTEMİ ATEŞLE ---
-        self.thread = VideoThread()
-        self.thread.ai_enabled = self.ai_tracking_active
-        self.thread.change_pixmap_signal.connect(self.update_image)
-        self.thread.log_signal.connect(self.update_log)
-        self.thread.detection_signal.connect(self.handle_detection_update)
-        self.thread.qr_data_signal.connect(self.handle_qr_data_update)
-        self.thread.start()
+        self.video_thread = VideoThread()
+        self.video_thread.ai_enabled = self.ai_tracking_active
+        self.video_thread.change_pixmap_signal.connect(self.update_image)
+        self.video_thread.log_signal.connect(self.update_log)
+        self.video_thread.track_signal.connect(self.handle_track_update)
+        self.video_thread.lock_completed_signal.connect(self._on_lock_completed)
+        self.video_thread.qr_data_signal.connect(self.handle_qr_data_update)
+        self.video_thread.start()
 
         self.telemetry_thread = TelemetryThread()
         self.telemetry_thread.telemetry_signal.connect(self.update_telemetry_ui)
@@ -1587,7 +736,7 @@ class AquilaGCS(QMainWindow):
             return
         last = self._last_corridor_uav
         if last is not None:
-            moved = self._haversine_m(
+            moved = haversine_m(
                 last[0], last[1], self.latest_aircraft_lat, self.latest_aircraft_lon
             )
             if moved < config.CORRIDOR_TELEMETRY_MIN_MOVE_M:
@@ -1696,24 +845,13 @@ class AquilaGCS(QMainWindow):
         self.update_log(f"[UÇUŞ KONTROL] Mod değiştirildi: {mode_name}")
 
     def _latlon_in_kutsal_sinir(self, lat, lon):
-        b = self.flight_area_bounds
-        try:
-            la = float(lat)
-            lo = float(lon)
-        except (TypeError, ValueError):
-            return False
-        return (b["min_lat"] <= la <= b["max_lat"]) and (b["min_lon"] <= lo <= b["max_lon"])
+        return latlon_in_bounds(lat, lon, self.flight_area_bounds)
 
     def _polyline_in_kutsal_sinir(self, points):
-        for pt in points:
-            if len(pt) < 2:
-                continue
-            if not self._latlon_in_kutsal_sinir(pt[0], pt[1]):
-                return False
-        return True
+        return polyline_in_bounds(points, self.flight_area_bounds)
 
     def _current_guidance_alt_m(self):
-        td = getattr(self.thread, "telemetry_data", None) or {}
+        td = getattr(self.video_thread, "telemetry_data", None) or {}
         for key in ("alt", "irtifa", "relative_alt"):
             v = td.get(key)
             if v is not None:
@@ -1750,22 +888,12 @@ class AquilaGCS(QMainWindow):
         set_position_target_global_int_send(self.master, lat, lon, alt_m)
 
     def _trim_corridor_polyline_for_guidance(self, poly):
-        out = [
-            [float(p[0]), float(p[1])] for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2
-        ]
-        while (
-            len(out) >= 2
-            and self.latest_aircraft_lat is not None
-            and self.latest_aircraft_lon is not None
-        ):
-            d0 = self._haversine_m(
-                out[0][0], out[0][1], self.latest_aircraft_lat, self.latest_aircraft_lon
-            )
-            if d0 < config.GUIDED_TRIM_START_RADIUS_M:
-                out = out[1:]
-            else:
-                break
-        return out
+        return trim_polyline_start(
+            poly,
+            self.latest_aircraft_lat,
+            self.latest_aircraft_lon,
+            config.GUIDED_TRIM_START_RADIUS_M,
+        )
 
     def _abort_guidance_mavlink(self, reason, voice=False):
         self._guided_route_active = False
@@ -1819,7 +947,7 @@ class AquilaGCS(QMainWindow):
             self._abort_guidance_mavlink("Koridor rotası tamamlandı.", voice=False)
             return
         tgt = self._guided_route_points[self._guided_route_idx]
-        dist = self._haversine_m(self.latest_aircraft_lat, self.latest_aircraft_lon, tgt[0], tgt[1])
+        dist = haversine_m(self.latest_aircraft_lat, self.latest_aircraft_lon, tgt[0], tgt[1])
         if dist < config.GUIDED_ARRIVAL_RADIUS_M:
             self._guided_route_idx += 1
             if self._guided_route_idx >= len(self._guided_route_points):
@@ -1906,7 +1034,7 @@ class AquilaGCS(QMainWindow):
 
     def toggle_ai(self):
         self.ai_tracking_active = not self.ai_tracking_active
-        self.thread.ai_enabled = self.ai_tracking_active
+        self.video_thread.ai_enabled = self.ai_tracking_active
         if self.ai_tracking_active:
             self.btn_ai_tracking.setStyleSheet(self.ai_active_style)
             self.update_log("[TAKTiK] Yapay Zeka Hedef Tespiti Aktif")
@@ -1918,17 +1046,7 @@ class AquilaGCS(QMainWindow):
         self.update_log("[KAMİKAZE] Dalış protokolü beklemede...")
 
     def send_gimbal_command(self, yaw_cmd, pitch_cmd):
-        lim = config.GIMBAL_CMD_MAX
-        yaw_cmd = int(max(-lim, min(lim, yaw_cmd)))
-        pitch_cmd = int(max(-lim, min(lim, pitch_cmd)))
-        if self.last_control_sent == (yaw_cmd, pitch_cmd):
-            return
-        packet = {"yaw": yaw_cmd, "pitch": pitch_cmd}
-        try:
-            self.control_socket.sendto(json.dumps(packet).encode("utf-8"), self.control_addr)
-            self.last_control_sent = (yaw_cmd, pitch_cmd)
-        except OSError:
-            self.set_connection_status(False)
+        self.actuator.send(ControlCommand(yaw_cmd=int(yaw_cmd), pitch_cmd=int(pitch_cmd)))
 
     def update_clock(self):
         self.clock_label.setText(QTime.currentTime().toString("HH:mm:ss"))
@@ -1947,7 +1065,7 @@ class AquilaGCS(QMainWindow):
         if self.latest_qr_data:
             payload_with_qr["qr_data"] = self.latest_qr_data
             payload_with_qr["qr_payload"] = self.latest_qr_data
-        self.thread.telemetry_data = payload_with_qr
+        self.video_thread.telemetry_data = payload_with_qr
         altitude = telemetry_payload.get("alt")
         airspeed = telemetry_payload.get("airspeed", telemetry_payload.get("speed"))
         heading = telemetry_payload.get("heading", telemetry_payload.get("yaw"))
@@ -1975,10 +1093,10 @@ class AquilaGCS(QMainWindow):
             self.dynamic_range.setText(f"Menzil: {int(groundspeed * 10)}m")
         try:
             self.latest_aircraft_lat = float(
-                self._first_number(telemetry_payload, "iha_enlem", "lat", "enlem")
+                first_number(telemetry_payload, "iha_enlem", "lat", "enlem")
             )
             self.latest_aircraft_lon = float(
-                self._first_number(telemetry_payload, "iha_boylam", "lon", "boylam")
+                first_number(telemetry_payload, "iha_boylam", "lon", "boylam")
             )
             self.flight_track_history.append((self.latest_aircraft_lat, self.latest_aircraft_lon))
             if len(self.flight_track_history) > config.FLIGHT_TRACK_MAX_POINTS:
@@ -2085,40 +1203,7 @@ class AquilaGCS(QMainWindow):
                 self.map_view.setStyleSheet("")
 
     def _map_hss_zone_to_radar(self, zone):
-        try:
-            lat = float(zone.get("enlem"))
-            lon = float(zone.get("boylam"))
-            radius_m = float(zone.get("hssYaricap"))
-        except (TypeError, ValueError):
-            return None
-        b = self.flight_area_bounds
-        lat_span = max(1e-9, b["max_lat"] - b["min_lat"])
-        lon_span = max(1e-9, b["max_lon"] - b["min_lon"])
-        x_norm = ((lon - b["min_lon"]) / lon_span) * 2.0 - 1.0
-        y_norm = ((lat - b["min_lat"]) / lat_span) * 2.0 - 1.0
-        x_norm = max(-1.0, min(1.0, x_norm))
-        y_norm = max(-1.0, min(1.0, y_norm))
-        lat_mid = (b["min_lat"] + b["max_lat"]) * 0.5
-        meters_per_deg_lat = 111_320.0
-        meters_per_deg_lon = 111_320.0 * math.cos(math.radians(lat_mid))
-        width_m = lon_span * meters_per_deg_lon
-        height_m = lat_span * meters_per_deg_lat
-        half_min_m = max(1.0, min(width_m, height_m) * 0.5)
-        r_norm = max(0.005, min(1.0, radius_m / half_min_m))
-        return {"x": x_norm, "y": y_norm, "r": r_norm}
-
-    @staticmethod
-    def _haversine_m(lat1, lon1, lat2, lon2):
-        r = 6_371_000.0
-        phi1, phi2 = math.radians(lat1), math.radians(lat2)
-        d_phi = math.radians(lat2 - lat1)
-        d_lam = math.radians(lon2 - lon1)
-        a = (
-            math.sin(d_phi * 0.5) ** 2
-            + math.cos(phi1) * math.cos(phi2) * math.sin(d_lam * 0.5) ** 2
-        )
-        c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(1e-12, 1.0 - a)))
-        return r * c
+        return hss_zone_to_normalized(zone, self.flight_area_bounds)
 
     def _evaluate_hss_proximity(self):
         if self.latest_aircraft_lat is None or self.latest_aircraft_lon is None:
@@ -2129,21 +1214,12 @@ class AquilaGCS(QMainWindow):
             self._set_hss_alarm_visual(False)
             return
 
-        threat_zone_id = None
-        for zone in self.hss_zones:
-            try:
-                zid = int(zone.get("id", 0))
-                zlat = float(zone.get("enlem"))
-                zlon = float(zone.get("boylam"))
-                zrad = float(zone.get("hssYaricap"))
-            except (TypeError, ValueError):
-                continue
-            dist_m = self._haversine_m(
-                self.latest_aircraft_lat, self.latest_aircraft_lon, zlat, zlon
-            )
-            if dist_m <= (zrad + config.HSS_THREAT_MARGIN_M):
-                threat_zone_id = zid
-                break
+        threat_zone_id = hss_threat_zone_id(
+            self.latest_aircraft_lat,
+            self.latest_aircraft_lon,
+            self.hss_zones,
+            config.HSS_THREAT_MARGIN_M,
+        )
         if threat_zone_id is not None:
             self.update_log("HSS Bölgesi Tespit Edildi: Güvenli rota yeniden hesaplanıyor...")
             if not self.hss_threat_active:
@@ -2181,8 +1257,8 @@ class AquilaGCS(QMainWindow):
 
     def handle_qr_data_update(self, qr_data):
         self.latest_qr_data = (qr_data or "").strip()
-        self.thread.telemetry_data["qr_data"] = self.latest_qr_data
-        self.thread.telemetry_data["qr_payload"] = self.latest_qr_data
+        self.video_thread.telemetry_data["qr_data"] = self.latest_qr_data
+        self.video_thread.telemetry_data["qr_payload"] = self.latest_qr_data
         self.qr_status_label.setText(
             f"QR: {self.latest_qr_data}" if self.latest_qr_data else "QR: Arama Devam Ediyor..."
         )
@@ -2201,7 +1277,7 @@ class AquilaGCS(QMainWindow):
         self.telemetry_log.append(f'<span style="color:{color};">{line}</span>')
 
     def _append_qr_row(self, payload, status):
-        telemetry = self.thread.telemetry_data or {}
+        telemetry = self.video_thread.telemetry_data or {}
         lat = telemetry.get("lat", telemetry.get("enlem"))
         lon = telemetry.get("lon", telemetry.get("boylam"))
         if lat is None or lon is None:
@@ -2248,18 +1324,6 @@ class AquilaGCS(QMainWindow):
         y = margin
         self.qr_toast_label.move(x, y)
 
-    @staticmethod
-    def _first_number(payload, *keys):
-        for key in keys:
-            v = payload.get(key)
-            if v is None:
-                continue
-            try:
-                return float(v)
-            except (TypeError, ValueError):
-                continue
-        return None
-
     def _update_competition_snapshot(self, payload):
         """
         Doküman 7.1 alanlarını tercih eder (Unity ``iha_*`` gönderir). Eski ``speed`` alanı km/h
@@ -2268,7 +1332,10 @@ class AquilaGCS(QMainWindow):
         """
         if self.competition_manager is None:
             return
-        num = self._first_number
+        num = first_number
+        track = self.latest_track
+        locking = self.ai_tracking_active and track is not None and track.locking
+        cx, cy, bw, bh = track.competition_box() if locking and track is not None else (0, 0, 0, 0)
         gps = payload.get("gps_saati") if isinstance(payload.get("gps_saati"), dict) else None
         try:
             self.competition_manager.update_telemetry_snapshot(
@@ -2281,6 +1348,11 @@ class AquilaGCS(QMainWindow):
                 hiz=num(payload, "iha_hiz", "groundspeed") or 0.0,
                 batarya=num(payload, "iha_batarya", "battery"),
                 otonom=int(num(payload, "iha_otonom") or 0),
+                kilitlenme=1 if locking else 0,
+                hedef_merkez_x=cx,
+                hedef_merkez_y=cy,
+                hedef_genislik=bw,
+                hedef_yukseklik=bh,
                 gps_saati=gps,
             )
         except Exception as exc:
@@ -2302,13 +1374,7 @@ class AquilaGCS(QMainWindow):
 
         nearest = None
         if self.latest_aircraft_lat is not None and self.latest_aircraft_lon is not None:
-            best_d = None
-            for rv in self.rivals:
-                d = self._haversine_m(
-                    self.latest_aircraft_lat, self.latest_aircraft_lon, rv.enlem, rv.boylam
-                )
-                if best_d is None or d < best_d:
-                    best_d, nearest = d, rv
+            nearest = nearest_point(self.latest_aircraft_lat, self.latest_aircraft_lon, self.rivals)
         if nearest is not None:
             self._path_target_lat = float(nearest.enlem)
             self._path_target_lon = float(nearest.boylam)
@@ -2317,31 +1383,26 @@ class AquilaGCS(QMainWindow):
             self._path_target_lon = None
         self._schedule_prediction_recompute(False)
 
-    def handle_detection_update(self, detection_payload):
+    def handle_track_update(self, track: TrackResult):
         """
-        Kamera tespiti yalnızca gimbal/yönelim komutunu besler. Rakip coğrafi konumu pikselden
-        tahmin EDİLMEZ; konumlar yarışma sunucusundan gelir (``handle_rivals_update``).
+        VideoThread'deki ortak takip yolunun (target_tracking) sonucu: gimbal komutu + kilit bilgisi.
+        Rakip coğrafi konumu pikselden tahmin EDİLMEZ; konumlar sunucudan gelir
+        (``handle_rivals_update``).
         """
-        if not self.ai_tracking_active or not detection_payload.get("detected"):
+        self.latest_track = track
+        if not self.ai_tracking_active:
             self.send_gimbal_command(0, 0)
             return
+        self.send_gimbal_command(track.yaw_cmd, track.pitch_cmd)
 
-        target_center = detection_payload.get("center")
-        frame_size = detection_payload.get("frame_size", (1, 1))
-        if not target_center:
-            self.send_gimbal_command(0, 0)
-            return
+    def _on_lock_completed(self, started_wall: float, ended_wall: float):
+        """Doküman 8: kilitlenme paketi kilit BİTTİKTEN sonra, kilit başına bir kez gönderilir."""
+        self.update_log(
+            f"[KİLİT] Kilit bitti ({ended_wall - started_wall:.2f} s) — sunucuya bildiriliyor."
+        )
+        if self.competition_manager is not None:
+            self.competition_manager.send_kilitlenme_bilgisi_async(ended_wall * 1000.0, otonom=True)
 
-        frame_w = max(frame_size[0], 1)
-        frame_h = max(frame_size[1], 1)
-        center_x, center_y = target_center
-        ex = (center_x - (frame_w / 2.0)) / (frame_w / 2.0)
-        ey = (center_y - (frame_h / 2.0)) / (frame_h / 2.0)
-        yaw_cmd = int(max(-100, min(100, ex * 80.0)))
-        pitch_cmd = int(max(-100, min(100, -ey * 80.0)))
-        self.send_gimbal_command(yaw_cmd, pitch_cmd)
-
-    # İşçiden gelen yazıları Terminale basar
     def update_log(self, text):
         self.log_ekrani.append(text)
         logging.getLogger("AquilaGCS").info("%s", str(text))
@@ -2381,10 +1442,10 @@ class AquilaGCS(QMainWindow):
             logging.getLogger().removeHandler(self.qt_log_handler)
         except Exception:
             pass
-        try:
-            self.control_socket.close()
-        except OSError:
-            pass
+        for worker in (self.video_thread, self.telemetry_thread):
+            worker.requestInterruption()
+            worker.wait(1500)
+        self.actuator.close()
         super().closeEvent(event)
 
 

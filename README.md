@@ -54,3 +54,34 @@ python gui_main.py
 
 Sahte sunucu dokümandaki kuralları uygular: oturumsuz istek 401, 2 Hz üstü telemetri 400, aralık dışı alan 400,
 cevapta dairesel uçan iki rakip İHA. Aynı sunucu `tests/test_competition_manager.py` içinde de kullanılır.
+
+## Proje yapısı
+
+| Dosya / klasör | Görev |
+|---|---|
+| `gui_main.py` | YKİ arayüzü (`AquilaGCS` ana penceresi) |
+| `gcs/` | Arayüz parçaları: `workers.py` (video + telemetri thread'leri), `osd.py` (vizör HUD), `styles.py`, `map_bridge.py`, `log_bridge.py`, `radar_widget.py` |
+| `main.py` | Arayüzsüz debug döngüsü (OpenCV penceresi + MAVLink dinleyici) |
+| `target_tracking.py` | **Ortak** hedef tespiti → kilitlenme FSM'i → gimbal komutu. `main.py` ve arayüz aynı yolu kullanır |
+| `main_logic.py` | Kilitlenme sonlu durum makinesi (`LockOnFsm`) |
+| `actuator_interface.py` | Yaw/pitch komutlarını UDP ile gönderir |
+| `geo_utils.py` | Mesafe, geofence, HSS tehdit kontrolü gibi saf coğrafi fonksiyonlar |
+| `hss_corridor_pathfinding.py` | HSS'den kaçan koridor rotası |
+| `CompetitionManager.py`, `competition_protocol.py` | Yarışma sunucusu istemcisi |
+| `Savasan_IHA_SITL/` | Unity simülasyonu |
+| `docs/` | Şartname, rapor şablonları, notlar ve ekran görüntüleri |
+
+### Takip / kilitlenme ayarları
+
+| Değişken | Varsayılan | Açıklama |
+|---|---|---|
+| `AQUILA_ACTUATOR_DRY_RUN` | `0` | `1` → gimbal/kontrol komutları gönderilmez, sadece loglanır |
+| `AQUILA_YOLO_MODEL` | `yolo11n.pt` | Model dosyası. Resmi modeller ilk çalıştırmada otomatik iner |
+| `AQUILA_TARGET_CLASS_ID` / `AQUILA_TARGET_CLASS_LABEL` | `4` / `airplane` | Hedef sınıfı (kendi modelinizde değiştirin; boş = filtre yok) |
+| `AQUILA_YOLO_CONF` | `0.5` | Minimum tespit güveni |
+| `AQUILA_YOLO_FRAME_SKIP` | `1` | YOLO'yu her N karede bir çalıştır |
+| `AQUILA_LOCK_REQUIRED_SEC` | `4.0` | Kilitlenme için hedefin merkezde kalma süresi |
+| `AQUILA_LOCK_CENTER_TOL` | `0.15` | Merkez toleransı (normalize, [-1, 1]) |
+| `AQUILA_TRACK_KP` | `80` | Gimbal P kazancı |
+
+`.pt` model dosyaları Git'e eklenmez. Kendi eğittiğiniz modelleri Git LFS veya GitHub Releases ile paylaşın.
