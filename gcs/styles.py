@@ -1,254 +1,353 @@
-"""AQUILA GCS koyu lacivert Qt stil sayfası."""
+"""Qt stylesheet for the GCS window: graphite surfaces, one teal accent, status colours."""
 
-GCS_STYLESHEET = """
-QMainWindow, QWidget {
-    background-color: #0d1b2a;
-    color: #e0e1dd;
-    font-family: 'Segoe UI', 'Consolas', sans-serif;
-}
-QGroupBox {
-    border: 1px solid #415a77;
-    border-radius: 10px;
-    background-color: #1b263b;
-    margin-top: 12px;
-    padding-top: 10px;
-    font-size: 13px;
-    font-weight: bold;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    left: 12px;
-    padding: 0 4px 0 4px;
-    color: #e0e1dd;
-}
-QFrame#headerBar {
-    background-color: #1b263b;
-    border: 1px solid #415a77;
-    border-radius: 12px;
-}
-QLabel#titleMain {
-    color: #e0e1dd;
+from gcs.theme import (
+    ACCENT,
+    ACCENT_DIM,
+    BACKGROUND,
+    BORDER,
+    BORDER_STRONG,
+    DANGER,
+    DANGER_DIM,
+    FONT_MONO_STACK,
+    FONT_UI_STACK,
+    OK,
+    SURFACE,
+    SURFACE_RAISED,
+    SURFACE_SUNKEN,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+    WARN,
+)
+
+GCS_STYLESHEET = f"""
+QMainWindow, QWidget {{
+    background-color: {BACKGROUND};
+    color: {TEXT_PRIMARY};
+    font-family: {FONT_UI_STACK};
+    font-size: 12px;
+}}
+QToolTip {{
+    background-color: {SURFACE_RAISED};
+    color: {TEXT_PRIMARY};
+    border: 1px solid {BORDER_STRONG};
+    padding: 4px 6px;
+}}
+
+/* ---------- header ---------- */
+QFrame#headerBar {{
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+QFrame#headerBar QLabel {{ background: transparent; }}
+QLabel#titleMain {{
+    color: {TEXT_PRIMARY};
     font-size: 14px;
-    font-weight: bold;
-}
-QLabel#titleSub {
-    color: #fca311;
-    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+}}
+QLabel#titleSub {{
+    color: {TEXT_MUTED};
+    font-size: 10px;
     letter-spacing: 1px;
-}
-QLabel#statusLabel {
-    color: #8ecae6;
-    font-size: 13px;
+}}
+QFrame#statusPill {{
+    background-color: {SURFACE_SUNKEN};
+    border: 1px solid {BORDER};
+    border-radius: 13px;
+}}
+QFrame#statusPill QLabel {{ background: transparent; }}
+QLabel#pillCaption {{
+    color: {TEXT_MUTED};
+    font-size: 10px;
     font-weight: 600;
-}
-QLabel#hssStatusLabel {
-    color: #8ecae6;
-    font-size: 12px;
-    font-weight: 700;
-}
-QLabel#clockLabel {
-    color: #fca311;
-    font-size: 14px;
-    font-weight: bold;
-}
-QLabel#serverStatusLabel {
-    color: #e0e1dd;
-    font-size: 12px;
-    font-weight: 700;
-}
-QLabel#serverIndicator {
-    background-color: #d00000;
-    border: 1px solid #ff6b6b;
-    border-radius: 6px;
-    min-width: 12px;
-    max-width: 12px;
-    min-height: 12px;
-    max-height: 12px;
-}
-QLabel.metricLabel {
-    color: #e0e1dd;
-    font-size: 12px;
+    letter-spacing: 1px;
+}}
+QLabel#pillValue, QLabel#statusLabel, QLabel#hssStatusLabel,
+QLabel#serverStatusLabel, QLabel#connectionText {{
+    color: {TEXT_PRIMARY};
+    font-size: 11px;
     font-weight: 600;
-}
-QProgressBar {
-    border: 1px solid #415a77;
+}}
+QLabel#clockLabel {{
+    color: {TEXT_PRIMARY};
+    font-family: {FONT_MONO_STACK};
+    font-size: 15px;
+    font-weight: 600;
+}}
+QLabel#serverClock {{
+    color: {TEXT_SECONDARY};
+    font-family: {FONT_MONO_STACK};
+    font-size: 11px;
+}}
+QLabel#clockCaption {{
+    color: {TEXT_MUTED};
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 1px;
+}}
+
+/* ---------- cards ---------- */
+QFrame#card {{
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
     border-radius: 8px;
+}}
+QFrame#card QLabel {{ background: transparent; }}
+QFrame#card QWidget#kvRow {{ background: transparent; }}
+QLabel#cardTitle {{
+    color: {TEXT_MUTED};
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+}}
+QFrame#readout {{
+    background-color: {SURFACE_SUNKEN};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+}}
+QLabel#readoutCaption {{
+    color: {TEXT_MUTED};
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+}}
+QLabel#readoutValue {{
+    color: {TEXT_PRIMARY};
+    font-family: {FONT_MONO_STACK};
+    font-size: 22px;
+    font-weight: 600;
+}}
+QLabel#readoutUnit {{
+    color: {TEXT_SECONDARY};
+    font-size: 11px;
+    padding-bottom: 3px;
+}}
+QLabel#kvCaption {{
+    color: {TEXT_MUTED};
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1px;
+}}
+QLabel#kvValue {{
+    color: {TEXT_PRIMARY};
+    font-family: {FONT_MONO_STACK};
+    font-size: 12px;
+}}
+QLabel#barCaption {{
+    color: {TEXT_MUTED};
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1px;
+}}
+
+/* ---------- progress bars (thin) ---------- */
+QProgressBar {{
+    background-color: {SURFACE_SUNKEN};
+    border: 1px solid {BORDER};
+    border-radius: 4px;
+    min-height: 16px;
+    max-height: 16px;
     text-align: center;
-    color: #e0e1dd;
-    background-color: #0d1b2a;
-    height: 20px;
-    font-weight: bold;
-}
-QProgressBar::chunk {
-    background-color: #fca311;
-}
-QLCDNumber {
-    border: 1px solid #415a77;
-    border-radius: 8px;
-    background-color: #0d1b2a;
-    color: #8ecae6;
-}
-QDial {
-    background-color: #1b263b;
-}
-QTextEdit {
-    background-color: #0d1b2a;
-    color: #e0e1dd;
-    border: 1px solid #415a77;
-    border-radius: 10px;
-    font-size: 13px;
-}
-QTextEdit#telemetryLogView {
-    background-color: #020409;
-    color: #ffffff;
-    border: 1px solid #415a77;
-    border-radius: 10px;
-    font-family: Consolas, 'Courier New', monospace;
-    font-size: 12px;
-}
-QPushButton {
-    background-color: #415a77;
-    color: #e0e1dd;
-    border: none;
-    border-radius: 10px;
-    padding: 7px 9px;
-    font-size: 11px;
-    font-weight: bold;
-}
-QPushButton:hover {
-    background-color: #778da9;
-    color: #ffffff;
-}
-QPushButton#dangerButton {
-    background-color: #9d0208;
-    color: #fff0f0;
-}
-QPushButton#dangerButton:hover {
-    background-color: #d00000;
-}
-QPushButton#accentButton {
-    background-color: #fca311;
-    color: #102030;
-}
-QPushButton#accentButton:hover {
-    background-color: #ffba42;
-}
-QPushButton#modeButton, QPushButton#altitudeButton {
-    background-color: #25364f;
-    color: #e0e1dd;
-    border: 1px solid #415a77;
-    border-radius: 8px;
-    padding: 6px 8px;
-    font-size: 11px;
-    font-weight: 700;
-}
-QPushButton#modeButton:hover, QPushButton#altitudeButton:hover {
-    background-color: #2f4564;
-    border-color: #5d7ea8;
-}
-QPushButton#modeButton:checked, QPushButton#altitudeButton:checked {
-    background-color: #00b4d8;
-    color: #102030;
-    border: 1px solid #4cc9f0;
-}
-QLabel#connectionText {
-    color: #8ecae6;
-    font-size: 12px;
-    font-weight: 700;
-}
-QLabel#connectionIndicator {
-    background-color: #d00000;
-    border: 1px solid #ff6b6b;
+    color: {TEXT_PRIMARY};
+    font-family: {FONT_MONO_STACK};
+    font-size: 10px;
+}}
+QProgressBar::chunk {{
+    background-color: {ACCENT_DIM};
+    border-radius: 3px;
+}}
+QProgressBar#batteryBar::chunk {{ background-color: #1f4d39; }}
+
+/* ---------- buttons ---------- */
+QPushButton {{
+    background-color: {SURFACE_RAISED};
+    color: {TEXT_PRIMARY};
+    border: 1px solid {BORDER_STRONG};
     border-radius: 6px;
-    min-width: 12px;
-    max-width: 12px;
-    min-height: 12px;
-    max-height: 12px;
-}
-QScrollArea#rightScrollArea {
+    padding: 7px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}}
+QPushButton:hover {{
+    background-color: #1c2430;
+    border-color: #3a4654;
+}}
+QPushButton:pressed {{ background-color: {SURFACE_SUNKEN}; }}
+QPushButton:disabled {{ color: {TEXT_MUTED}; border-color: {BORDER}; }}
+QPushButton#accentButton {{
+    background-color: {ACCENT_DIM};
+    border-color: {ACCENT};
+    color: #e6fbfd;
+}}
+QPushButton#accentButton:hover {{ background-color: #245a61; }}
+QPushButton#dangerButton {{
+    background-color: transparent;
+    border: 1px solid #7a2a27;
+    color: #f2a19a;
+}}
+QPushButton#dangerButton:hover {{
+    background-color: {DANGER_DIM};
+    border-color: {DANGER};
+    color: #ffd6d2;
+}}
+QPushButton#modeButton, QPushButton#altitudeButton, QPushButton#segButton {{
+    background-color: {SURFACE_SUNKEN};
+    color: {TEXT_SECONDARY};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    padding: 6px 4px;
+    font-family: {FONT_MONO_STACK};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#modeButton:hover, QPushButton#altitudeButton:hover, QPushButton#segButton:hover {{
+    color: {TEXT_PRIMARY};
+    border-color: {BORDER_STRONG};
+}}
+QPushButton#modeButton:checked, QPushButton#altitudeButton:checked {{
+    background-color: {ACCENT_DIM};
+    color: #e6fbfd;
+    border: 1px solid {ACCENT};
+}}
+QPushButton#leftArmButton {{
+    background-color: transparent;
+    color: {WARN};
+    border: 1px solid {WARN};
+    border-radius: 6px;
+    padding: 12px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 2px;
+}}
+QPushButton#leftArmButton:hover {{ background-color: #2a2110; }}
+
+/* ---------- tabs ---------- */
+QTabWidget::pane {{
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    background-color: {SURFACE};
+    top: -1px;
+}}
+QTabBar {{ background: transparent; }}
+QTabBar::tab {{
+    background: transparent;
+    color: {TEXT_MUTED};
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 8px 14px;
+    margin-right: 2px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}}
+QTabBar::tab:selected {{
+    color: {TEXT_PRIMARY};
+    border-bottom: 2px solid {ACCENT};
+}}
+QTabBar::tab:hover:!selected {{ color: {TEXT_SECONDARY}; }}
+
+/* ---------- video ---------- */
+QLabel#videoView {{
+    background-color: #06090c;
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    color: {TEXT_MUTED};
+    font-size: 13px;
+    letter-spacing: 2px;
+}}
+QFrame#videoStatusBar {{
+    background-color: {SURFACE_SUNKEN};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+}}
+QFrame#videoStatusBar QLabel {{
+    background: transparent;
+    color: {TEXT_SECONDARY};
+    font-family: {FONT_MONO_STACK};
+    font-size: 11px;
+}}
+QLabel#qrToast {{
+    background-color: rgba(17, 22, 29, 235);
+    color: {OK};
+    border: 1px solid {OK};
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: {FONT_MONO_STACK};
+    font-weight: 600;
+}}
+
+/* ---------- text / tables ---------- */
+QTextEdit {{
+    background-color: {SURFACE_SUNKEN};
+    color: {TEXT_SECONDARY};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    font-family: {FONT_MONO_STACK};
+    font-size: 11px;
+    selection-background-color: {ACCENT_DIM};
+}}
+QTextEdit#telemetryLogView {{ color: {TEXT_PRIMARY}; }}
+QTableWidget {{
+    background-color: {SURFACE_SUNKEN};
+    alternate-background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    gridline-color: {BORDER};
+    color: {TEXT_PRIMARY};
+    font-family: {FONT_MONO_STACK};
+    font-size: 11px;
+    selection-background-color: {ACCENT_DIM};
+    selection-color: {TEXT_PRIMARY};
+}}
+QHeaderView::section {{
+    background-color: {SURFACE};
+    color: {TEXT_MUTED};
+    border: none;
+    border-bottom: 1px solid {BORDER};
+    padding: 5px 6px;
+    font-family: {FONT_UI_STACK};
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}}
+QTableCornerButton::section {{ background-color: {SURFACE}; border: none; }}
+
+/* ---------- scroll ---------- */
+QScrollArea#rightScrollArea, QScrollArea#leftScrollArea {{
     border: none;
     background-color: transparent;
-}
-QTabWidget::pane {
-    border: 1px solid #415a77;
-    border-radius: 10px;
-    background-color: #0d1b2a;
-    margin-top: 4px;
-}
-QTabBar::tab {
-    background: #1b263b;
-    color: #8ecae6;
-    border: 1px solid #415a77;
-    border-bottom: none;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
-    padding: 7px 12px;
-    margin-right: 4px;
-    font-size: 12px;
-    font-weight: 700;
-}
-QTabBar::tab:selected {
-    background: #25364f;
-    color: #00b4d8;
-}
-QTabBar::tab:hover:!selected {
-    background: #23344d;
-    color: #b7d4e8;
-}
-QLabel.dynamicData {
-    color: #8ecae6;
-    font-size: 12px;
-    font-weight: 600;
-    padding: 2px 0px;
-}
-QPushButton#leftArmButton {
-    background-color: #fca311;
-    color: #102030;
-    border: 1px solid #ffba42;
-    border-radius: 11px;
-    padding: 14px 12px;
-    font-size: 16px;
-    font-weight: 800;
-}
-QPushButton#leftArmButton:hover {
-    background-color: #ffba42;
-}
-QTableWidget#enemyTable {
-    background-color: #102030;
-    border: 1px solid #415a77;
-    border-radius: 10px;
-    gridline-color: #2f4564;
-    color: #00d084;
-    selection-background-color: #25364f;
-    selection-color: #fca311;
-}
-QHeaderView::section {
-    background-color: #1b263b;
-    color: #fca311;
-    border: none;
-    border-bottom: 1px solid #415a77;
-    padding: 5px;
-    font-size: 11px;
-    font-weight: 700;
-}
-QScrollBar:vertical {
-    background: #102030;
-    width: 12px;
-    margin: 2px;
-    border-radius: 6px;
-}
-QScrollBar::handle:vertical {
-    background: #415a77;
-    min-height: 28px;
-    border-radius: 6px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #5d7ea8;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+}}
+QScrollArea#rightScrollArea > QWidget > QWidget,
+QScrollArea#leftScrollArea > QWidget > QWidget {{ background: transparent; }}
+QScrollBar:vertical {{
     background: transparent;
-}
+    width: 8px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: {BORDER_STRONG};
+    min-height: 28px;
+    border-radius: 3px;
+}}
+QScrollBar::handle:vertical:hover {{ background: #3a4654; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QScrollBar:horizontal {{ height: 0px; }}
 """
+
+# Inline styles used by the window for state changes (kept here so colours live in one place).
+ARM_DEFAULT_STYLE = ""
+ARM_ARMED_STYLE = f"background-color: {DANGER}; color: #ffffff; border: 1px solid {DANGER};"
+AI_DEFAULT_STYLE = ""
+AI_ACTIVE_STYLE = f"background-color: {ACCENT_DIM}; color: #e6fbfd; border: 1px solid {ACCENT};"
+HSS_NORMAL_STYLE = f"color: {TEXT_PRIMARY};"
+HSS_DANGER_STYLE = f"color: {DANGER}; font-weight: 700;"
+MAP_ALARM_STYLE = f"border: 2px solid {DANGER}; border-radius: 6px;"
+QR_ROW_HIGHLIGHT = "#173a2c"
+LOG_OK = OK
+LOG_ERROR = DANGER
+LOG_INFO = TEXT_PRIMARY
+LOG_NAV = ACCENT
