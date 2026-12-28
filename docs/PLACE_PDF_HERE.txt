@@ -1,5 +1,0 @@
-SIHA_Haberlesme_Dokumani_2026_7Vnfu.pdf dosyasını bu klasöre kopyalayın (tam dosya adıyla).
-Ardından proje kökünden: python tools\dump_siha_pdf_text.py
-
-Çıkan metinde JSON anahtarları ve endpoint'leri doğrulayıp gerekirse CompetitionManager.py içindeki
-SIHA_* sabitlerini güncelleyin.

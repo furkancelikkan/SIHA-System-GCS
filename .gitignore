@@ -40,3 +40,26 @@ logs/
 # OS Dosyaları
 .DS_Store
 Thumbs.db
+# =========================
+# IDE / VCS artıkları ve büyük dosyalar
+# =========================
+.vs/
+.vscode/
+.idea/
+.plastic/
+# YOLO ağırlıkları: ultralytics resmi modelleri (yolo11n.pt) ilk çalıştırmada otomatik indirir.
+# Kendi eğittiğiniz modelleri Git LFS veya GitHub Releases ile paylaşın.
+*.pt
+*.onnx
+
+# Eski, kullanılmayan Unity denemesi (güncel simülasyon: Savasan_IHA_SITL/)
+aquila siha sysyem/
+
+# Competition documents and report drafts are kept locally, not in the repository
+docs/*.pdf
+docs/*.docx
+docs/*.txt
+docs/images/WhatsApp*
+# Unity Asset Store packages may not be redistributed; import them from the Asset Store
+Savasan_IHA_SITL/Assets/Polyeler/
+Savasan_IHA_SITL/Assets/Polyeler.meta

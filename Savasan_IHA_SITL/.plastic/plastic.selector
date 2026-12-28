@@ -1,4 +1,0 @@
-repository "Savasan_IHA_SITL/Savasan_IHA_SITL@18968420483489@cloud"
-  path "/"
-    br "/main"
-    co "/main"

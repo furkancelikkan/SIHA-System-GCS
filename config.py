@@ -15,8 +15,9 @@ from dataclasses import dataclass
 
 UDP_BIND_HOST: str = os.getenv("AQUILA_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
 
-# Video JPEG akışı (VideoThread)
-VIDEO_STREAM_UDP_PORT: int = int(os.getenv("AQUILA_VIDEO_UDP_PORT", "14550"))
+# Video JPEG akışı (VideoThread). Unity UnityVideoSender 5000'e gönderir;
+# 14550 MAVLink dinleyicisine ayrılmıştır, çakışmaması için video 5000'de.
+VIDEO_STREAM_UDP_PORT: int = int(os.getenv("AQUILA_VIDEO_UDP_PORT", "5000"))
 VIDEO_SOCKET_TIMEOUT_SEC: float = float(os.getenv("AQUILA_VIDEO_SOCK_TIMEOUT", "0.03"))
 VIDEO_RECV_MAX_BYTES: int = int(os.getenv("AQUILA_VIDEO_RECV_MAX", "65536"))
 VIDEO_FRAME_STALE_SEC: float = float(os.getenv("AQUILA_VIDEO_FRAME_STALE_SEC", "1.0"))
@@ -103,9 +104,27 @@ MAP_BREADCRUMB_MAX_POINTS: int = int(os.getenv("AQUILA_MAP_BREADCRUMB_MAX", "400
 # Gimbal komut clamp
 GIMBAL_CMD_MAX: int = int(os.getenv("AQUILA_GIMBAL_CMD_MAX", "100"))
 
+# Actuator (gimbal / Unity kontrol UDP): 1 → paket gönderilmez, sadece log yazılır
+ACTUATOR_DRY_RUN: bool = os.getenv("AQUILA_ACTUATOR_DRY_RUN", "0") == "1"
+
 # Gösterge / YOLO
 AIRSPEED_BAR_MAX: int = int(os.getenv("AQUILA_AIRSPEED_BAR_MAX", "300"))
 YOLO_CONFIDENCE: float = float(os.getenv("AQUILA_YOLO_CONF", "0.5"))
+YOLO_MODEL_PATH: str = os.getenv("AQUILA_YOLO_MODEL", "yolo11n.pt").strip() or "yolo11n.pt"
+# Her N karede bir YOLO çalışır; aradaki karelerde son tespit kullanılır.
+YOLO_FRAME_SKIP: int = max(1, int(os.getenv("AQUILA_YOLO_FRAME_SKIP", "1")))
+# Hedef sınıfı (varsayılan COCO 4 = airplane). Özel modelde ID/etiketi buradan değiştirin;
+# boş bırakılırsa o filtre uygulanmaz.
+_TARGET_CLASS_ID_ENV = os.getenv("AQUILA_TARGET_CLASS_ID", "4").strip()
+TARGET_CLASS_ID: int | None = int(_TARGET_CLASS_ID_ENV) if _TARGET_CLASS_ID_ENV.isdigit() else None
+TARGET_CLASS_LABEL: str | None = os.getenv("AQUILA_TARGET_CLASS_LABEL", "airplane").strip() or None
+
+# Kilitlenme FSM (doküman: 4 sn merkezde tutma, 200 ms tolerans)
+LOCK_REQUIRED_SEC: float = float(os.getenv("AQUILA_LOCK_REQUIRED_SEC", "4.0"))
+LOCK_LOST_GRACE_SEC: float = float(os.getenv("AQUILA_LOCK_LOST_GRACE_SEC", "0.2"))
+LOCK_CENTER_TOLERANCE: float = float(os.getenv("AQUILA_LOCK_CENTER_TOL", "0.15"))
+LOCK_MIN_TARGET_AREA_RATIO: float = float(os.getenv("AQUILA_LOCK_MIN_AREA_RATIO", "0.05"))
+TRACK_KP: float = float(os.getenv("AQUILA_TRACK_KP", "80.0"))
 
 # Pencere
 GCS_WINDOW_WIDTH: int = int(os.getenv("AQUILA_GCS_WINDOW_W", "1400"))

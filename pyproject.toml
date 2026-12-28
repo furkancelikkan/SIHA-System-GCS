@@ -38,9 +38,15 @@ files = [
     "main_logic.py",
     "main.py",
     "state.py",
+    "actuator_interface.py",
+    "control_mapper.py",
+    "target_tracking.py",
+    "geo_utils.py",
+    "gcs/osd.py",
     "tests",
 ]
 
+# Qt arayüz katmanı: PySide6 CI'da kurulu değil, tip kontrolü dışında.
 [[tool.mypy.overrides]]
-module = "gui_main"
+module = ["gui_main", "gcs.workers", "gcs.log_bridge", "gcs.map_bridge", "gcs.radar_widget"]
 ignore_errors = true
