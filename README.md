@@ -6,7 +6,9 @@
 
 AQUILA is a ground control station (GCS) written for the TEKNOFEST 2026 Fighter UAV (Savaşan İHA) competition. It detects a rival aircraft in the onboard video, steers the gimbal to keep it centred, decides when a valid lock has been held, and reports the lock, telemetry, kamikaze and QR events to the competition server in the format of the official 2026 communication document. A separate planner routes the aircraft around the server's no-fly zones (HSS).
 
-![GCS tracking a target in simulation](docs/images/gcs_target_tracking.png)
+![GCS main window](docs/images/gcs_overview.png)
+
+*Main window, rendered with a synthetic video and telemetry feed. Screenshots of target tracking in Unity SITL are further down.*
 
 **Status.** Tested in a Unity software-in-the-loop (SITL) environment and against a mock competition server that enforces the document's rules. End-to-end locking on a real aircraft and the real server has not been validated.
 
@@ -101,9 +103,13 @@ Before opening the Unity project, import the free **Simple Aircraft Pack** by Po
 
 ## Screenshots
 
-| Lock active | Unity and Python side by side |
+| Target tracking (April 2026 build) | Lock active (April 2026 build) |
 |---|---|
-| ![Lock active](docs/images/gcs_lock_active.png) | ![SITL](docs/images/sitl_unity_python.png) |
+| ![Target tracking](docs/images/gcs_target_tracking.png) | ![Lock active](docs/images/gcs_lock_active.png) |
+
+| Unity and Python side by side |
+|---|
+| ![SITL](docs/images/sitl_unity_python.png) |
 
 ## License
 
