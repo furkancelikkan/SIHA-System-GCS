@@ -77,17 +77,25 @@ class VideoThread(QThread):
         if frame is None:
             w, h = config.VIDEO_DISPLAY_WIDTH, config.VIDEO_DISPLAY_HEIGHT
             frame = np.zeros((h, w, 3), dtype=np.uint8)
+            frame[:] = (16, 13, 11)
             if (time.monotonic() - last_frame_time) > config.VIDEO_FRAME_STALE_SEC:
-                cv2.putText(
-                    frame,
-                    f"VIDEO DISCONNECTED (UDP {config.VIDEO_STREAM_UDP_PORT})",
-                    (130, 290),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (0, 0, 255),
-                    2,
-                    cv2.LINE_AA,
-                )
+                label = "No video"
+                sub = f"waiting for frames on UDP {config.VIDEO_STREAM_UDP_PORT}"
+                for text, scale, color, dy in (
+                    (label, 0.9, (200, 196, 190), -6),
+                    (sub, 0.45, (128, 120, 112), 26),
+                ):
+                    (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+                    cv2.putText(
+                        frame,
+                        text,
+                        ((w - tw) // 2, h // 2 + dy),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        scale,
+                        color,
+                        1,
+                        cv2.LINE_AA,
+                    )
         return frame, last_frame_time
 
     def _decode_qr(self, frame):
@@ -155,7 +163,8 @@ class VideoThread(QThread):
 
                 try:
                     draw_target_hud(frame, track, self.telemetry_data)
-                    draw_fpv_osd(frame, self.telemetry_data)
+                    if (time.monotonic() - last_frame_time) <= config.VIDEO_FRAME_STALE_SEC:
+                        draw_fpv_osd(frame, self.telemetry_data)
                     self._emit_frame(frame)
                 except Exception:
                     _log.exception("VideoThread: OSD/Qt donusumu hatasi; dongu surer.")

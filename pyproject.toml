@@ -48,5 +48,5 @@ files = [
 
 # Qt arayüz katmanı: PySide6 CI'da kurulu değil, tip kontrolü dışında.
 [[tool.mypy.overrides]]
-module = ["gui_main", "gcs.workers", "gcs.log_bridge", "gcs.map_bridge", "gcs.radar_widget"]
+module = ["gui_main", "gcs.workers", "gcs.log_bridge", "gcs.map_bridge", "gcs.radar_widget", "gcs.widgets"]
 ignore_errors = true
