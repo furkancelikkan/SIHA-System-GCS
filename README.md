@@ -1,87 +1,110 @@
-![CI](https://img.shields.io/github/actions/workflow/status/furkancelikkan/Aquila-SIHA-System/main.yml?branch=main&label=CI)
+# AQUILA: Ground Control Station for Fighter UAV Missions
+
+![CI](https://img.shields.io/github/actions/workflow/status/furkancelikkan/SIHA-System-GCS/main.yml?branch=main&label=CI)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
 
+AQUILA is a ground control station (GCS) written for the TEKNOFEST 2026 Fighter UAV (Savaşan İHA) competition. It detects a rival aircraft in the onboard video, steers the gimbal to keep it centred, decides when a valid lock has been held, and reports the lock, telemetry, kamikaze and QR events to the competition server in the format of the official 2026 communication document. A separate planner routes the aircraft around the server's no-fly zones (HSS).
 
+![GCS tracking a target in simulation](docs/images/gcs_target_tracking.png)
 
-AQUILA Tactical Suite - GCS Framework
-AQUILA, Savaşan İHA operasyonları için geliştirilmiş, yüksek güvenilirlikli ve modüler mimariye sahip bir Yer Kontrol İstasyonu (YKİ) yazılımıdır. Proje, sadece bir arayüz olmanın ötesinde; otonom karar destek mekanizmaları ve gelişmiş test altyapısı ile donatılmış bir harekat merkezidir.
+**Status.** Tested in a Unity software-in-the-loop (SITL) environment and against a mock competition server that enforces the document's rules. End-to-end locking on a real aircraft and the real server has not been validated.
 
-🛠 Mühendislik Disiplini ve Mimari
-Proje, modern yazılım mühendisliği prensipleri doğrultusunda Modüler Mimari (Separation of Concerns) esasıyla yeniden yapılandırılmıştır:
+## System overview
 
-Logic Layer: Navigasyon ve HSS sakınma algoritmaları, UI katmanından tamamen izole edilerek "Saf Python" (Pure Logic) olarak geliştirilmiştir.
+```
+Unity SITL / onboard camera ──UDP 5000, JPEG──▶ VideoWorker ──▶ YOLO11 detection
+                                                                   │
+                                                     target box, centre error (ex, ey)
+                                                                   │
+                                      LockOnFsm: SEARCH → LOCKING → LOCKED / LOST
+                                         │                         │
+              gimbal yaw/pitch ◀──UDP 14551, JSON── P controller   └─▶ /api/kilitlenme_bilgisi
+Unity telemetry ──UDP 14552──▶ TelemetryWorker ──▶ OSD, map, radar ──▶ /api/telemetri_gonder (1–2 Hz)
+Autopilot (ArduPilot SITL) ◀──MAVLink 14550 / 14553──▶ flight modes, take-off, RTL, guided waypoints
+Competition server ──▶ rival positions, server clock, QR coordinate, HSS zones ──▶ corridor planner
+```
 
-Offline-Ready GIS: Harita katmanı (Leaflet), saha operasyonlarındaki internet kısıtları göz önüne alınarak tamamen yerelleştirilmiş (vendor-specific) ve çevrimdışı çalışmaya uygun hale getirilmiştir.
+## Main features
 
-Configuration Management: Tüm sistem parametreleri merkezi bir config.py ve ortam değişkenleri (Environment Variables) üzerinden yönetilmektedir.
+| Area | What it does | Where |
+|---|---|---|
+| Target detection | YOLO11 on each N-th frame, best box of the configured class (default COCO `airplane`) | `target_tracking.py` |
+| Lock-on logic | A lock counts after the target stays inside the centre tolerance for 4.0 s and covers at least 5 % of the frame; losses shorter than 200 ms are tolerated | `main_logic.py` |
+| Gimbal control | Proportional yaw/pitch command from the normalised centre error, clamped and de-duplicated | `control_mapper.py`, `actuator_interface.py` |
+| Competition client | Login, server-clock sync with RTT correction, 1–2 Hz telemetry, rival list, lock, kamikaze, QR and HSS endpoints, automatic re-login | `CompetitionManager.py`, `competition_protocol.py` |
+| No-fly-zone routing | Zones are inflated by a 20 % safety margin; nodes on the zone circles, gates at circle intersections, a k-nearest-neighbour graph and Dijkstra give the shortest safe corridor | `hss_corridor_pathfinding.py` |
+| Operator interface | PySide6 window with live video and OSD, offline Leaflet map, radar view, rival UAV table, QR reader, flight-mode and mission buttons | `gui_main.py`, `gcs/` |
+| Simulation | Unity 6 scene with a manoeuvring target, camera streamer, gimbal receiver and telemetry sender | `Savasan_IHA_SITL/` |
 
-🛡 Güvenlik ve Kararlılık (Fail-Safe)
-Unit Testing: Kritik yol planlama ve MAVLink veri paketleme algoritmaları, Pytest altyapısı ile farklı uç senaryolar (Edge Cases) altında test edilmektedir.
+## Engineering practice
 
-MAVLink Mocking: Geliştirme süreçleri, fiziksel donanıma ihtiyaç duymadan MAVLink haberleşmesini simüle eden gelişmiş bir Mocking katmanı ile yürütülmektedir.
+- **Pure logic separated from the GUI.** Lock-on, tracking, geometry, protocol and routing modules import no Qt code and are unit tested on their own.
+- **One code path.** The headless debug loop (`main.py`) and the GUI use the same detector, state machine and controller.
+- **Tests and CI.** 57 pytest cases cover the protocol packets, the competition client against the mock server, the lock-on state machine, the corridor planner and the geometry helpers. GitHub Actions runs Ruff, Ruff format, Mypy and pytest on Python 3.11 and 3.12 for every push and pull request.
+- **Hardware-free development.** `tools/mock_competition_server.py` enforces the document's rules (401 without a session, 400 above 2 Hz or for out-of-range fields) and returns two circling rival UAVs. A dry-run switch keeps actuator commands in the log only.
+- **Configuration.** Ports, thresholds, model path and credentials come from `config.py` and environment variables. Credentials are never stored in the code.
 
-Thread Resilience: Telemetri ve video işleme süreçleri, birbirinden bağımsız iş parçacıklarında (Multi-threading) fail-safe mekanizmaları ile korunarak sistem kilitlenmelerinin önüne geçilmiştir.
+## Getting started
 
-🤖 CI/CD Hattı ve Kalite Standartları
-GitHub Actions: Her "push" ve "pull request" işleminde otomatik test ve linting süreçleri çalıştırılmaktadır.
+```bash
+pip install -r requirements.txt
+pytest                                         # all tests, no hardware needed
+python tools/mock_competition_server.py --port 5000 --hss
+```
 
-Statik Analiz: Kod kalitesi; Ruff (linting/formatting) ve Mypy (static type checking) araçları ile endüstriyel standartlarda tutulmaktadır.
-
-Automated Logging: Sistemdeki tüm kritik olaylar, hata analizi için zaman damgalı ve rotasyonlu log dosyaları ile kayıt altına alınmaktadır.
-
-
-## Yarışma sunucusu bağlantısı
-
-Sunucu istemcisi `CompetitionManager.py` + `competition_protocol.py`, «SIHA Haberleşme Dokümanı 2026» ile birebir uyumludur
-(giriş `kadi`/`sifre`, saat objesi, 1–2 Hz telemetri, `konumBilgileri` ile rakip konumları, kilitlenme / kamikaze / QR / HSS).
-Kimlik bilgileri koda yazılmaz, ortam değişkeninden verilir:
-
-| Değişken | Açıklama |
-|---|---|
-| `AQUILA_API_BASE_URL` | Sunucu adresi (ör. `http://127.0.0.25:5000`) |
-| `AQUILA_API_USER`, `AQUILA_API_PASS` | Takıma verilen kullanıcı adı / şifre |
-| `AQUILA_TEAM_NUMBER` | (Opsiyonel) Girişte dönen takım numarası yerine |
-| `AQUILA_MAVLINK_SIM` | `1` → `main.py` rastgele telemetri üretir (sunucuya gönderilmez) |
-
-### Donanımsız test: sahte yarışma sunucusu
+In a second terminal (PowerShell):
 
 ```powershell
-python tools/mock_competition_server.py --port 5000 --hss
-# ikinci terminal
 $env:AQUILA_API_BASE_URL="http://127.0.0.1:5000"; $env:AQUILA_API_USER="aquila"; $env:AQUILA_API_PASS="aquila"
 python gui_main.py
 ```
 
-Sahte sunucu dokümandaki kuralları uygular: oturumsuz istek 401, 2 Hz üstü telemetri 400, aralık dışı alan 400,
-cevapta dairesel uçan iki rakip İHA. Aynı sunucu `tests/test_competition_manager.py` içinde de kullanılır.
+Press Play in the Unity scene `Savasan_IHA_SITL/Assets/unity son.unity` (Unity 6000.4.3f1) to stream video and telemetry. `python main.py` runs the same tracking loop without the GUI, and `python lockon_simulator.py` tests the lock rule with the mouse.
 
-## Proje yapısı
+## Configuration
 
-| Dosya / klasör | Görev |
-|---|---|
-| `gui_main.py` | YKİ arayüzü (`AquilaGCS` ana penceresi) |
-| `gcs/` | Arayüz parçaları: `workers.py` (video + telemetri thread'leri), `osd.py` (vizör HUD), `styles.py`, `map_bridge.py`, `log_bridge.py`, `radar_widget.py` |
-| `main.py` | Arayüzsüz debug döngüsü (OpenCV penceresi + MAVLink dinleyici) |
-| `target_tracking.py` | **Ortak** hedef tespiti → kilitlenme FSM'i → gimbal komutu. `main.py` ve arayüz aynı yolu kullanır |
-| `main_logic.py` | Kilitlenme sonlu durum makinesi (`LockOnFsm`) |
-| `actuator_interface.py` | Yaw/pitch komutlarını UDP ile gönderir |
-| `geo_utils.py` | Mesafe, geofence, HSS tehdit kontrolü gibi saf coğrafi fonksiyonlar |
-| `hss_corridor_pathfinding.py` | HSS'den kaçan koridor rotası |
-| `CompetitionManager.py`, `competition_protocol.py` | Yarışma sunucusu istemcisi |
-| `Savasan_IHA_SITL/` | Unity simülasyonu |
-| `docs/` | Şartname, rapor şablonları, notlar ve ekran görüntüleri |
-
-### Takip / kilitlenme ayarları
-
-| Değişken | Varsayılan | Açıklama |
+| Variable | Default | Meaning |
 |---|---|---|
-| `AQUILA_ACTUATOR_DRY_RUN` | `0` | `1` → gimbal/kontrol komutları gönderilmez, sadece loglanır |
-| `AQUILA_YOLO_MODEL` | `yolo11n.pt` | Model dosyası. Resmi modeller ilk çalıştırmada otomatik iner |
-| `AQUILA_TARGET_CLASS_ID` / `AQUILA_TARGET_CLASS_LABEL` | `4` / `airplane` | Hedef sınıfı (kendi modelinizde değiştirin; boş = filtre yok) |
-| `AQUILA_YOLO_CONF` | `0.5` | Minimum tespit güveni |
-| `AQUILA_YOLO_FRAME_SKIP` | `1` | YOLO'yu her N karede bir çalıştır |
-| `AQUILA_LOCK_REQUIRED_SEC` | `4.0` | Kilitlenme için hedefin merkezde kalma süresi |
-| `AQUILA_LOCK_CENTER_TOL` | `0.15` | Merkez toleransı (normalize, [-1, 1]) |
-| `AQUILA_TRACK_KP` | `80` | Gimbal P kazancı |
+| `AQUILA_API_BASE_URL` | `http://127.0.0.25:5000` | Competition server address |
+| `AQUILA_API_USER`, `AQUILA_API_PASS` | none | Team credentials |
+| `AQUILA_VIDEO_UDP_PORT` | `5000` | Incoming JPEG video |
+| `AQUILA_CONTROL_UDP_PORT` | `14551` | Outgoing gimbal commands |
+| `AQUILA_TELEMETRY_UDP_PORT` | `14552` | Incoming Unity telemetry |
+| `AQUILA_YOLO_MODEL` | `yolo11n.pt` | Detection model, downloaded on first run |
+| `AQUILA_TARGET_CLASS_ID` / `_LABEL` | `4` / `airplane` | Target class; empty disables the filter |
+| `AQUILA_YOLO_CONF` | `0.5` | Minimum detection confidence |
+| `AQUILA_LOCK_REQUIRED_SEC` | `4.0` | Time the target must stay centred |
+| `AQUILA_LOCK_CENTER_TOL` | `0.15` | Centre tolerance, normalised to [-1, 1] |
+| `AQUILA_TRACK_KP` | `80` | Gimbal proportional gain |
+| `AQUILA_ACTUATOR_DRY_RUN` | `0` | `1` logs gimbal commands without sending them |
+| `AQUILA_MAVLINK_SIM` | `0` | `1` makes `main.py` generate random telemetry |
 
-`.pt` model dosyaları Git'e eklenmez. Kendi eğittiğiniz modelleri Git LFS veya GitHub Releases ile paylaşın.
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `gui_main.py`, `gcs/` | Operator interface and its workers, OSD, styles, map and radar widgets |
+| `target_tracking.py`, `main_logic.py`, `control_mapper.py` | Detection, lock-on state machine, controller |
+| `CompetitionManager.py`, `competition_protocol.py` | Competition server client and packet builders |
+| `hss_corridor_pathfinding.py`, `geo_utils.py` | No-fly-zone routing and geometry |
+| `mavlink_listener.py`, `mavlink_payloads.py` | Autopilot link |
+| `Savasan_IHA_SITL/` | Unity simulation |
+| `tests/`, `tools/` | Unit tests, mock server, document text extractor |
+| `docs/` | Competition documents, report templates, screenshots |
+
+## Known limitations
+
+- The detector is the stock YOLO11n `airplane` class. A model trained on fixed-wing UAV images is needed for the competition.
+- The gimbal controller is proportional only, so fast-turning targets cause lag and overshoot.
+- Several screenshots are from the April 2026 build, before the OSD showed live telemetry instead of placeholder values.
+
+## Screenshots
+
+| Lock active | Unity and Python side by side |
+|---|---|
+| ![Lock active](docs/images/gcs_lock_active.png) | ![SITL](docs/images/sitl_unity_python.png) |
+
+## License
+
+MIT, see [LICENSE](LICENSE).
