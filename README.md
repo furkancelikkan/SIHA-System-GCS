@@ -60,7 +60,7 @@ $env:AQUILA_API_BASE_URL="http://127.0.0.1:5000"; $env:AQUILA_API_USER="aquila";
 python gui_main.py
 ```
 
-Press Play in the Unity scene `Savasan_IHA_SITL/Assets/unity son.unity` (Unity 6000.4.3f1) to stream video and telemetry. `python main.py` runs the same tracking loop without the GUI, and `python lockon_simulator.py` tests the lock rule with the mouse.
+Before opening the Unity project, import the free **Simple Aircraft Pack** by Polyeler from the Unity Asset Store; the target aircraft prefab comes from it and is not redistributed here. Then press Play in the Unity scene `Savasan_IHA_SITL/Assets/unity son.unity` (Unity 6000.4.3f1) to stream video and telemetry. `python main.py` runs the same tracking loop without the GUI, and `python lockon_simulator.py` tests the lock rule with the mouse.
 
 ## Configuration
 
@@ -90,8 +90,8 @@ Press Play in the Unity scene `Savasan_IHA_SITL/Assets/unity son.unity` (Unity 6
 | `hss_corridor_pathfinding.py`, `geo_utils.py` | No-fly-zone routing and geometry |
 | `mavlink_listener.py`, `mavlink_payloads.py` | Autopilot link |
 | `Savasan_IHA_SITL/` | Unity simulation |
-| `tests/`, `tools/` | Unit tests, mock server, document text extractor |
-| `docs/` | Competition documents, report templates, screenshots |
+| `tests/`, `tools/` | Unit tests, mock server, text extractor for the competition document (place the PDF in `docs/` locally) |
+| `docs/images/` | Screenshots |
 
 ## Known limitations
 
