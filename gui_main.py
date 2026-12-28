@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from pymavlink import mavutil
-from PySide6.QtCore import QDateTime, Qt, QTime, QTimer, QUrl, Signal
+from PySide6.QtCore import QDateTime, QEvent, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWidgets import (
@@ -21,8 +21,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -55,6 +55,8 @@ from gcs.styles import (
     GCS_STYLESHEET,
     HSS_DANGER_STYLE,
     HSS_NORMAL_STYLE,
+    LINK_DOWN_STYLE,
+    LINK_OK_STYLE,
     LOG_ERROR,
     LOG_INFO,
     LOG_NAV,
@@ -62,7 +64,14 @@ from gcs.styles import (
     MAP_ALARM_STYLE,
     QR_ROW_HIGHLIGHT,
 )
-from gcs.widgets import CompassWidget, SectionCard, StatusPill, ValueReadout, kv_row
+from gcs.widgets import (
+    CompassWidget,
+    HoldButton,
+    SectionCard,
+    ValueReadout,
+    kv_row,
+    mini_readout,
+)
 from gcs.workers import TelemetryThread, VideoThread
 from geo_utils import (
     first_number,
@@ -143,20 +152,21 @@ class AquilaGCS(QMainWindow):
         self.resize(config.GCS_WINDOW_WIDTH, config.GCS_WINDOW_HEIGHT)
 
         self.setStyleSheet(GCS_STYLESHEET)
+        self.setFont(theme.ui_font(13))
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         root_layout = QVBoxLayout(central_widget)
-        root_layout.setContentsMargins(10, 10, 10, 10)
-        root_layout.setSpacing(8)
+        root_layout.setContentsMargins(12, 12, 12, 12)
+        root_layout.setSpacing(10)
 
-        # --- HEADER: brand | status strip | clocks ---
+        # --- TOP BAR (single row): brand | link | mode | GPS | battery | clocks ---
         header = QFrame()
         header.setObjectName("headerBar")
-        header.setFixedHeight(52)
+        header.setFixedHeight(56)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(12, 6, 14, 6)
-        header_layout.setSpacing(10)
+        header_layout.setContentsMargins(14, 8, 16, 8)
+        header_layout.setSpacing(16)
 
         logo_label = QLabel()
         logo_pixmap = QPixmap(
@@ -164,17 +174,15 @@ class AquilaGCS(QMainWindow):
         )
         if not logo_pixmap.isNull():
             logo_label.setPixmap(
-                logo_pixmap.scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                logo_pixmap.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             )
         else:
             logo_label.setText("AQ")
             logo_label.setAlignment(Qt.AlignCenter)
-        logo_label.setFixedSize(30, 30)
+        logo_label.setFixedSize(32, 32)
         header_layout.addWidget(logo_label)
-
         title_layout = QVBoxLayout()
         title_layout.setSpacing(0)
-        title_layout.setContentsMargins(0, 0, 0, 0)
         title_main = QLabel("AQUILA")
         title_main.setObjectName("titleMain")
         title_sub = QLabel("Ground Control Station")
@@ -182,177 +190,177 @@ class AquilaGCS(QMainWindow):
         title_layout.addWidget(title_main)
         title_layout.addWidget(title_sub)
         header_layout.addLayout(title_layout)
-        header_layout.addSpacing(18)
 
-        self.connection_text_label = QLabel("MAVLINK")
-        self.connection_text_label.setObjectName("pillValue")
+        def header_sep() -> QFrame:
+            sep = QFrame()
+            sep.setObjectName("headerSep")
+            sep.setFixedHeight(28)
+            return sep
+
+        header_layout.addWidget(header_sep())
+        link_badge = QFrame()
+        link_badge.setObjectName("linkBadge")
+        link_layout = QHBoxLayout(link_badge)
+        link_layout.setContentsMargins(10, 5, 12, 5)
+        link_layout.setSpacing(8)
         self.connection_indicator = QLabel()
         self.connection_indicator.setObjectName("connectionIndicator")
-        self.server_status_label = QLabel("OFFLINE")
-        self.server_status_label.setObjectName("serverStatusLabel")
-        self.server_indicator = QLabel()
-        self.server_indicator.setObjectName("serverIndicator")
+        self.connection_indicator.setFixedSize(8, 8)
+        self.connection_text_label = QLabel("NO LINK")
+        self.connection_text_label.setObjectName("connectionText")
+        link_layout.addWidget(self.connection_indicator, 0, Qt.AlignVCenter)
+        link_layout.addWidget(self.connection_text_label, 0, Qt.AlignVCenter)
+        header_layout.addWidget(link_badge)
+
+        def header_item(caption: str, value_label: QLabel) -> None:
+            box = QHBoxLayout()
+            box.setSpacing(8)
+            cap = QLabel(caption)
+            cap.setObjectName("headerCaption")
+            value_label.setObjectName("headerValue")
+            box.addWidget(cap, 0, Qt.AlignVCenter)
+            box.addWidget(value_label, 0, Qt.AlignVCenter)
+            header_layout.addLayout(box)
+
+        self.header_mode_label = QLabel("FBWA")
         self.gps_status_label = QLabel("NO FIX")
-        self.gps_status_label.setObjectName("statusLabel")
-        self.hss_status_label = QLabel("Idle")
-        self.hss_status_label.setObjectName("hssStatusLabel")
-        self.qr_status_label = QLabel("Searching")
-        self.qr_status_label.setObjectName("statusLabel")
-        self.qr_status_label.setMaximumWidth(220)
-        self.hss_status_label.setMaximumWidth(260)
-        for caption, value_label, indicator in (
-            ("Link", self.connection_text_label, self.connection_indicator),
-            ("Server", self.server_status_label, self.server_indicator),
-            ("GPS", self.gps_status_label, None),
-            ("HSS", self.hss_status_label, None),
-            ("QR", self.qr_status_label, None),
-        ):
-            header_layout.addWidget(StatusPill(caption, value_label, indicator))
+        self.header_battery_label = QLabel("--")
+        header_item("MODE", self.header_mode_label)
+        header_item("GPS", self.gps_status_label)
+        header_item("BATTERY", self.header_battery_label)
         header_layout.addStretch()
 
         clock_box = QVBoxLayout()
         clock_box.setSpacing(0)
-        clock_box.setContentsMargins(0, 0, 0, 0)
         self.clock_label = QLabel("00:00:00")
         self.clock_label.setObjectName("clockLabel")
-        self.server_time_label = QLabel("SRV --:--:--.---")
+        self.server_time_label = QLabel("Server --:--:--.---")
         self.server_time_label.setObjectName("serverClock")
         clock_box.addWidget(self.clock_label, alignment=Qt.AlignRight)
         clock_box.addWidget(self.server_time_label, alignment=Qt.AlignRight)
         header_layout.addLayout(clock_box)
-
         root_layout.addWidget(header)
 
-        # --- MAIN: left instruments | centre view | right commands ---
         main_layout = QHBoxLayout()
-        main_layout.setSpacing(8)
+        main_layout.setSpacing(10)
         root_layout.addLayout(main_layout, stretch=1)
 
-        # --- LEFT: flight instruments ---
-        left_scroll = QScrollArea()
-        left_scroll.setObjectName("leftScrollArea")
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        left_scroll.setFixedWidth(272)
-        left_content = QWidget()
-        left_layout = QVBoxLayout(left_content)
-        left_layout.setContentsMargins(0, 0, 4, 0)
-        left_layout.setSpacing(8)
-        left_scroll.setWidget(left_content)
-
-        instruments_card = SectionCard("Primary flight")
-        self.heading_dial = CompassWidget()
-        self.heading_dial.setRange(0, 359)
-        self.heading_dial.setValue(0)
-        self.heading_dial.setNotchesVisible(True)
-        instruments_card.body.addWidget(self.heading_dial)
-        readout_grid = QGridLayout()
-        readout_grid.setHorizontalSpacing(6)
-        readout_grid.setVerticalSpacing(6)
-        self.altitude_lcd = ValueReadout("Altitude", "m")
-        self.airspeed_bar = ValueReadout("Airspeed", "m/s")
-        self.airspeed_bar.setRange(0, config.AIRSPEED_BAR_MAX)
-        self.heading_lcd = ValueReadout("Heading", "deg")
-        self.mode_readout = ValueReadout("Mode", "")
-        readout_grid.addWidget(self.altitude_lcd, 0, 0)
-        readout_grid.addWidget(self.airspeed_bar, 0, 1)
-        readout_grid.addWidget(self.heading_lcd, 1, 0)
-        readout_grid.addWidget(self.mode_readout, 1, 1)
-        instruments_card.body.addLayout(readout_grid)
-
-        battery_caption = QLabel("BATTERY")
-        battery_caption.setObjectName("barCaption")
-        self.battery_bar = QProgressBar()
-        self.battery_bar.setObjectName("batteryBar")
-        self.battery_bar.setRange(0, 100)
-        self.battery_bar.setValue(0)
-        self.battery_bar.setFormat("%v %")
-        instruments_card.body.addWidget(battery_caption)
-        instruments_card.body.addWidget(self.battery_bar)
-        left_layout.addWidget(instruments_card)
-
-        attitude_card = SectionCard("Attitude & position", spacing=2)
-        self.dynamic_roll = QLabel("--")
-        self.dynamic_pitch = QLabel("--")
-        self.dynamic_yaw = QLabel("--")
-        self.dynamic_gps = QLabel("No fix")
-        self.dynamic_range = QLabel("--")
-        for caption, value_label in (
-            ("Roll", self.dynamic_roll),
-            ("Pitch", self.dynamic_pitch),
-            ("Yaw", self.dynamic_yaw),
-            ("GPS", self.dynamic_gps),
-            ("Range est.", self.dynamic_range),
-        ):
-            attitude_card.body.addWidget(kv_row(caption, value_label))
-        left_layout.addWidget(attitude_card)
+        # --- LEFT: flight mode, flight data, attitude, heading, arm ---
+        left_column = QWidget()
+        left_column.setFixedWidth(312)
+        left_layout = QVBoxLayout(left_column)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(10)
 
         modes_card = SectionCard("Flight mode")
-        modes_grid = QGridLayout()
-        modes_grid.setSpacing(6)
+        modes_track = QFrame()
+        modes_track.setObjectName("segTrack")
+        modes_row = QHBoxLayout(modes_track)
+        modes_row.setContentsMargins(3, 3, 3, 3)
+        modes_row.setSpacing(2)
         self.flight_mode_buttons = QButtonGroup(self)
         self.flight_mode_buttons.setExclusive(True)
-        for idx, mode_name in enumerate(["FBWA", "AUTO", "GUIDED", "MANUAL"]):
+        for mode_name in ["FBWA", "AUTO", "GUIDED", "MANUAL"]:
             mode_button = QPushButton(mode_name)
             mode_button.setObjectName("modeButton")
             mode_button.setCheckable(True)
-            mode_button.setMinimumHeight(30)
             self.flight_mode_buttons.addButton(mode_button)
-            modes_grid.addWidget(mode_button, idx // 2, idx % 2)
+            modes_row.addWidget(mode_button)
         self.flight_mode_buttons.buttons()[0].setChecked(True)
         for mode_button in self.flight_mode_buttons.buttons():
             mode_button.clicked.connect(
                 lambda checked=False, btn=mode_button: self.set_flight_mode(btn.text())
             )
-        modes_card.body.addLayout(modes_grid)
+            mode_button.clicked.connect(lambda checked=False: self._refresh_header_mode())
+        modes_card.body.addWidget(modes_track)
         left_layout.addWidget(modes_card)
-        left_layout.addStretch()
 
-        self.btn_arm = QPushButton("ARM / DISARM")
-        self.btn_arm.setObjectName("leftArmButton")
+        data_card = SectionCard("Flight data")
+        data_grid = QGridLayout()
+        data_grid.setSpacing(8)
+        self.altitude_lcd = ValueReadout("Altitude", "m")
+        self.airspeed_bar = ValueReadout("Airspeed", "m/s")
+        self.airspeed_bar.setRange(0, config.AIRSPEED_BAR_MAX)
+        self.heading_lcd = ValueReadout("Heading", "deg")
+        self.battery_readout = ValueReadout("Battery", "%")
+        data_grid.addWidget(self.altitude_lcd, 0, 0)
+        data_grid.addWidget(self.airspeed_bar, 0, 1)
+        data_grid.addWidget(self.heading_lcd, 1, 0)
+        data_grid.addWidget(self.battery_readout, 1, 1)
+        data_card.body.addLayout(data_grid)
+        self.battery_bar = QProgressBar()
+        self.battery_bar.setRange(0, 100)
+        self.battery_bar.setValue(0)
+        self.battery_bar.setTextVisible(False)
+        data_card.body.addWidget(self.battery_bar)
+        left_layout.addWidget(data_card)
+
+        attitude_card = SectionCard("Attitude")
+        attitude_row = QHBoxLayout()
+        attitude_row.setSpacing(8)
+        self.dynamic_roll = QLabel("--")
+        self.dynamic_pitch = QLabel("--")
+        self.dynamic_yaw = QLabel("--")
+        for caption, value_label in (
+            ("Roll", self.dynamic_roll),
+            ("Pitch", self.dynamic_pitch),
+            ("Yaw", self.dynamic_yaw),
+        ):
+            attitude_row.addWidget(mini_readout(caption, value_label))
+        attitude_card.body.addLayout(attitude_row)
+        left_layout.addWidget(attitude_card)
+
+        heading_card = SectionCard("Heading")
+        self.heading_dial = CompassWidget()
+        self.heading_dial.setRange(0, 359)
+        self.heading_dial.setValue(0)
+        self.heading_dial.setNotchesVisible(True)
+        heading_card.body.addWidget(self.heading_dial, stretch=1)
+        left_layout.addWidget(heading_card, stretch=1)
+
+        # Written by the telemetry code; GPS state is shown in the top bar instead.
+        self.dynamic_gps = QLabel("No fix", left_column)
+        self.dynamic_gps.hide()
+        self.dynamic_range = QLabel("--", left_column)
+        self.dynamic_range.hide()
+
+        arm_card = SectionCard("Vehicle")
+        self.arm_state_label = QLabel("DISARMED")
+        self.arm_state_label.setObjectName("armState")
+        arm_hint = QLabel("Hold the button for 1.2 s to confirm")
+        arm_hint.setObjectName("armHint")
+        self.btn_arm = HoldButton("HOLD TO ARM", hold_ms=1200)
+        self.btn_arm.setObjectName("armButton")
         self.arm_default_style = ARM_DEFAULT_STYLE
         self.arm_armed_style = ARM_ARMED_STYLE
         self.btn_arm.setStyleSheet(self.arm_default_style)
-        self.btn_arm.setMinimumHeight(46)
-        self.btn_arm.clicked.connect(self.toggle_arm)
-        left_layout.addWidget(self.btn_arm)
-        main_layout.addWidget(left_scroll)
+        self.btn_arm.confirmed.connect(self.toggle_arm)
+        arm_head = QHBoxLayout()
+        arm_head.addWidget(self.arm_state_label)
+        arm_head.addStretch()
+        arm_head.addWidget(arm_hint)
+        arm_card.body.addLayout(arm_head)
+        arm_card.body.addWidget(self.btn_arm)
+        left_layout.addWidget(arm_card)
+        main_layout.addWidget(left_column)
 
-        # --- CENTRE: video / map / logs ---
+        # --- CENTRE: live video / map / log ---
         self.center_tabs = QTabWidget()
-        self.center_tabs.setDocumentMode(False)
-
         visor_tab = QWidget()
         visor_layout = QVBoxLayout(visor_tab)
         visor_layout.setContentsMargins(8, 8, 8, 8)
-        visor_layout.setSpacing(6)
-        self.video_label = QLabel("NO VIDEO SIGNAL")
+        self.video_label = QLabel("No video")
         self.video_label.setObjectName("videoView")
         self.video_label.setAlignment(Qt.AlignCenter)
         self.video_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.video_label.setMinimumSize(config.VIDEO_LABEL_MIN_WIDTH, config.VIDEO_LABEL_MIN_HEIGHT)
-        visor_layout.addWidget(self.video_label, stretch=1)
+        visor_layout.addWidget(self.video_label)
         self.qr_toast_label = QLabel("", self.video_label)
         self.qr_toast_label.setObjectName("qrToast")
         self.qr_toast_label.hide()
         self.qr_toast_timer = QTimer(self)
         self.qr_toast_timer.setSingleShot(True)
         self.qr_toast_timer.timeout.connect(self.qr_toast_label.hide)
-
-        video_status = QFrame()
-        video_status.setObjectName("videoStatusBar")
-        video_status_layout = QHBoxLayout(video_status)
-        video_status_layout.setContentsMargins(10, 4, 10, 4)
-        video_status_layout.setSpacing(18)
-        video_status_layout.addWidget(
-            QLabel(f"VIDEO  udp://{config.UDP_BIND_HOST}:{config.VIDEO_STREAM_UDP_PORT}")
-        )
-        video_status_layout.addWidget(
-            QLabel(f"TARGET CLASS  {config.TARGET_CLASS_LABEL or config.TARGET_CLASS_ID}")
-        )
-        video_status_layout.addStretch()
-        video_status_layout.addWidget(QLabel("OSD  ON"))
-        visor_layout.addWidget(video_status)
 
         map_tab = QWidget()
         map_layout = QVBoxLayout(map_tab)
@@ -363,124 +371,17 @@ class AquilaGCS(QMainWindow):
             self._setup_leaflet_map()
         else:
             self.map_view = None
-            webengine_warning = QLabel("Qt WebEngine is not available - map view disabled.")
+            webengine_warning = QLabel("Qt WebEngine is not available, map view disabled.")
             webengine_warning.setAlignment(Qt.AlignCenter)
             map_layout.addWidget(webengine_warning)
 
-        self.center_tabs.addTab(visor_tab, "LIVE VIDEO")
-        self.center_tabs.addTab(map_tab, "TACTICAL MAP")
-        main_layout.addWidget(self.center_tabs, stretch=1)
-
-        # --- RIGHT: commands ---
-        right_scroll = QScrollArea()
-        right_scroll.setObjectName("rightScrollArea")
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        right_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        right_scroll.setFixedWidth(300)
-        right_scroll_content = QWidget()
-        right_scroll_layout = QVBoxLayout(right_scroll_content)
-        right_scroll_layout.setContentsMargins(0, 0, 4, 0)
-        right_scroll_layout.setSpacing(8)
-        right_scroll.setWidget(right_scroll_content)
-
-        nav_card = SectionCard("Navigation")
-        alt_caption = QLabel("TARGET ALTITUDE")
-        alt_caption.setObjectName("barCaption")
-        nav_card.body.addWidget(alt_caption)
-        nav_altitude_layout = QHBoxLayout()
-        nav_altitude_layout.setSpacing(4)
-        self.altitude_buttons = QButtonGroup(self)
-        self.altitude_buttons.setExclusive(True)
-        for altitude_text in ["30m", "50m", "70m", "100m"]:
-            altitude_button = QPushButton(altitude_text)
-            altitude_button.setObjectName("altitudeButton")
-            altitude_button.setCheckable(True)
-            altitude_button.setMinimumHeight(28)
-            self.altitude_buttons.addButton(altitude_button)
-            altitude_button.clicked.connect(
-                lambda checked=False, alt=altitude_text: self.set_target_altitude(
-                    alt.replace("m", "")
-                )
-            )
-            nav_altitude_layout.addWidget(altitude_button)
-        self.altitude_buttons.buttons()[1].setChecked(True)
-        nav_card.body.addLayout(nav_altitude_layout)
-        self.btn_set_wp = QPushButton("Mark waypoint")
-        self.btn_guided_corridor = QPushButton("Fly HSS-free corridor (GUIDED)")
-        self.btn_guided_corridor.setObjectName("accentButton")
-        self.btn_safe_zone = QPushButton("Geofence")
-        self.btn_set_wp.clicked.connect(self.set_waypoint)
-        self.btn_guided_corridor.clicked.connect(self.push_corridor_route_guided)
-        self.btn_safe_zone.clicked.connect(self.draw_safe_zone)
-        nav_card.body.addWidget(self.btn_guided_corridor)
-        nav_row = QHBoxLayout()
-        nav_row.setSpacing(6)
-        nav_row.addWidget(self.btn_set_wp)
-        nav_row.addWidget(self.btn_safe_zone)
-        nav_card.body.addLayout(nav_row)
-
-        mission_card = SectionCard("Mission")
-        mission_grid = QGridLayout()
-        mission_grid.setSpacing(6)
-        self.btn_takeoff = QPushButton("Take off")
-        self.btn_land = QPushButton("Land")
-        self.btn_rtl = QPushButton("Return home")
-        self.btn_auto_pilot = QPushButton("Autopilot")
-        for idx, btn in enumerate(
-            (self.btn_takeoff, self.btn_land, self.btn_rtl, self.btn_auto_pilot)
-        ):
-            mission_grid.addWidget(btn, idx // 2, idx % 2)
-        mission_card.body.addLayout(mission_grid)
-
-        tactical_card = SectionCard("Target & payload")
-        self.btn_ai_tracking = QPushButton("AI target tracking")
-        self.ai_default_style = AI_DEFAULT_STYLE
-        self.ai_active_style = AI_ACTIVE_STYLE
-        self.btn_ai_tracking.setStyleSheet(self.ai_default_style)
-        self.btn_follow = QPushButton("Follow me")
-        track_row = QHBoxLayout()
-        track_row.setSpacing(6)
-        track_row.addWidget(self.btn_ai_tracking, stretch=3)
-        track_row.addWidget(self.btn_follow, stretch=2)
-        tactical_card.body.addLayout(track_row)
-        self.btn_kamikaze = QPushButton("Kamikaze")
-        self.btn_kamikaze.setObjectName("dangerButton")
-        self.btn_missile = QPushButton("Engage")
-        self.btn_missile.setObjectName("dangerButton")
-        danger_row = QHBoxLayout()
-        danger_row.setSpacing(6)
-        danger_row.addWidget(self.btn_kamikaze)
-        danger_row.addWidget(self.btn_missile)
-        tactical_card.body.addLayout(danger_row)
-        scene_caption = QLabel("CORRIDOR PROFILE")
-        scene_caption.setObjectName("barCaption")
-        tactical_card.body.addWidget(scene_caption)
-        self.btn_scene_patrol = QPushButton("Patrol")
-        self.btn_scene_alert = QPushButton("Alert")
-        self.btn_scene_evasion = QPushButton("Evasion")
-        self.btn_scene_refresh = QPushButton("↻")
-        self.btn_scene_refresh.setToolTip("Recompute corridor")
-        scene_row = QHBoxLayout()
-        scene_row.setSpacing(4)
-        for btn in (self.btn_scene_patrol, self.btn_scene_alert, self.btn_scene_evasion):
-            btn.setObjectName("segButton")
-            scene_row.addWidget(btn, stretch=1)
-        self.btn_scene_refresh.setObjectName("segButton")
-        self.btn_scene_refresh.setFixedWidth(34)
-        scene_row.addWidget(self.btn_scene_refresh)
-        tactical_card.body.addLayout(scene_row)
-
         self.log_ekrani = QTextEdit()
         self.log_ekrani.setReadOnly(True)
-        self.log_ekrani.setPlaceholderText("Event log")
-        self.log_ekrani.setMinimumHeight(170)
-        self.right_tabs = QTabWidget()
-
-        qr_tab = QWidget()
-        qr_layout = QVBoxLayout(qr_tab)
-        qr_layout.setContentsMargins(8, 8, 8, 8)
-        qr_layout.setSpacing(6)
+        self.log_ekrani.setPlaceholderText("No events yet")
+        self.telemetry_log = QTextEdit()
+        self.telemetry_log.setObjectName("telemetryLogView")
+        self.telemetry_log.setReadOnly(True)
+        self.telemetry_log.setPlaceholderText("No telemetry uploads yet")
         self.qr_table = QTableWidget(0, 4)
         self.qr_table.setHorizontalHeaderLabels(["TIME", "PAYLOAD", "UAV POSITION", "STATUS"])
         self.qr_table.verticalHeader().setVisible(False)
@@ -491,44 +392,188 @@ class AquilaGCS(QMainWindow):
         self.qr_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.qr_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.qr_table.setShowGrid(False)
-        qr_layout.addWidget(self.qr_table)
 
-        telemetry_tab = QWidget()
-        telemetry_layout = QVBoxLayout(telemetry_tab)
-        telemetry_layout.setContentsMargins(8, 8, 8, 8)
-        telemetry_layout.setSpacing(6)
-        self.telemetry_log = QTextEdit()
-        self.telemetry_log.setObjectName("telemetryLogView")
-        self.telemetry_log.setReadOnly(True)
-        self.telemetry_log.setPlaceholderText("Telemetry uplink log")
-        telemetry_layout.addWidget(self.telemetry_log)
+        def titled(title: str, widget: QWidget) -> QWidget:
+            box = QWidget()
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(6)
+            cap = QLabel(title.upper())
+            cap.setObjectName("cardTitle")
+            lay.addWidget(cap)
+            lay.addWidget(widget)
+            return box
 
-        self.center_tabs.addTab(qr_tab, "QR LOG")
-        self.center_tabs.addTab(telemetry_tab, "TELEMETRY LOG")
+        log_tab = QWidget()
+        log_layout = QHBoxLayout(log_tab)
+        log_layout.setContentsMargins(12, 12, 12, 12)
+        log_split = QSplitter(Qt.Horizontal)
+        log_split.addWidget(titled("Events", self.log_ekrani))
+        side_split = QSplitter(Qt.Vertical)
+        side_split.addWidget(titled("Telemetry uplink", self.telemetry_log))
+        side_split.addWidget(titled("QR detections", self.qr_table))
+        log_split.addWidget(side_split)
+        log_split.setSizes([600, 500])
+        log_layout.addWidget(log_split)
+        self.right_tabs = QTabWidget()  # kept for compatibility; logs now live in the Log tab
 
-        enemy_card = SectionCard("Rival UAVs")
+        self.center_tabs.addTab(visor_tab, "Live video")
+        self.center_tabs.addTab(map_tab, "Map")
+        self.center_tabs.addTab(log_tab, "Log")
+        main_layout.addWidget(self.center_tabs, stretch=1)
+
+        # --- RIGHT: navigation, mission, payload, competition ---
+        right_column = QWidget()
+        right_column.setFixedWidth(336)
+        right_layout = QVBoxLayout(right_column)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(10)
+
+        nav_card = SectionCard("Navigation")
+        alt_track = QFrame()
+        alt_track.setObjectName("segTrack")
+        nav_altitude_layout = QHBoxLayout(alt_track)
+        nav_altitude_layout.setContentsMargins(3, 3, 3, 3)
+        nav_altitude_layout.setSpacing(2)
+        self.altitude_buttons = QButtonGroup(self)
+        self.altitude_buttons.setExclusive(True)
+        for altitude_text in ["30m", "50m", "70m", "100m"]:
+            altitude_button = QPushButton(altitude_text)
+            altitude_button.setObjectName("altitudeButton")
+            altitude_button.setCheckable(True)
+            self.altitude_buttons.addButton(altitude_button)
+            altitude_button.clicked.connect(
+                lambda checked=False, alt=altitude_text: self.set_target_altitude(
+                    alt.replace("m", "")
+                )
+            )
+            nav_altitude_layout.addWidget(altitude_button)
+        self.altitude_buttons.buttons()[1].setChecked(True)
+        alt_caption = QLabel("Target altitude")
+        alt_caption.setObjectName("kvCaption")
+        nav_card.body.addWidget(alt_caption)
+        nav_card.body.addWidget(alt_track)
+        self.btn_set_wp = QPushButton("Mark waypoint")
+        self.btn_guided_corridor = QPushButton("Fly HSS-free corridor")
+        self.btn_guided_corridor.setObjectName("accentButton")
+        self.btn_safe_zone = QPushButton("Geofence")
+        self.btn_set_wp.clicked.connect(self.set_waypoint)
+        self.btn_guided_corridor.clicked.connect(self.push_corridor_route_guided)
+        self.btn_safe_zone.clicked.connect(self.draw_safe_zone)
+        nav_card.body.addWidget(self.btn_guided_corridor)
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(8)
+        nav_row.addWidget(self.btn_set_wp)
+        nav_row.addWidget(self.btn_safe_zone)
+        nav_card.body.addLayout(nav_row)
+        right_layout.addWidget(nav_card)
+
+        mission_card = SectionCard("Mission")
+        mission_grid = QGridLayout()
+        mission_grid.setSpacing(8)
+        self.btn_takeoff = QPushButton("Take off")
+        self.btn_land = QPushButton("Land")
+        self.btn_rtl = QPushButton("Return home")
+        self.btn_auto_pilot = QPushButton("Autopilot")
+        for idx, btn in enumerate(
+            (self.btn_takeoff, self.btn_land, self.btn_rtl, self.btn_auto_pilot)
+        ):
+            mission_grid.addWidget(btn, idx // 2, idx % 2)
+        mission_card.body.addLayout(mission_grid)
+        right_layout.addWidget(mission_card)
+
+        payload_card = SectionCard("Target & payload")
+        self.btn_ai_tracking = QPushButton("AI target tracking")
+        self.ai_default_style = AI_DEFAULT_STYLE
+        self.ai_active_style = AI_ACTIVE_STYLE
+        self.btn_ai_tracking.setStyleSheet(self.ai_default_style)
+        self.btn_follow = QPushButton("Follow me")
+        track_row = QHBoxLayout()
+        track_row.setSpacing(8)
+        track_row.addWidget(self.btn_ai_tracking, stretch=3)
+        track_row.addWidget(self.btn_follow, stretch=2)
+        payload_card.body.addLayout(track_row)
+        self.btn_kamikaze = QPushButton("Kamikaze")
+        self.btn_kamikaze.setObjectName("dangerButton")
+        self.btn_missile = QPushButton("Engage")
+        self.btn_missile.setObjectName("dangerButton")
+        danger_row = QHBoxLayout()
+        danger_row.setSpacing(8)
+        danger_row.addWidget(self.btn_kamikaze)
+        danger_row.addWidget(self.btn_missile)
+        payload_card.body.addLayout(danger_row)
+        scene_track = QFrame()
+        scene_track.setObjectName("segTrack")
+        scene_row = QHBoxLayout(scene_track)
+        scene_row.setContentsMargins(3, 3, 3, 3)
+        scene_row.setSpacing(2)
+        self.btn_scene_patrol = QPushButton("Patrol")
+        self.btn_scene_alert = QPushButton("Alert")
+        self.btn_scene_evasion = QPushButton("Evasion")
+        self.btn_scene_refresh = QPushButton("Refresh")
+        self.btn_scene_refresh.setToolTip("Recompute the corridor")
+        for btn in (
+            self.btn_scene_patrol,
+            self.btn_scene_alert,
+            self.btn_scene_evasion,
+            self.btn_scene_refresh,
+        ):
+            btn.setObjectName("segButton")
+            scene_row.addWidget(btn)
+        scene_caption = QLabel("Corridor profile")
+        scene_caption.setObjectName("kvCaption")
+        payload_card.body.addWidget(scene_caption)
+        payload_card.body.addWidget(scene_track)
+        right_layout.addWidget(payload_card)
+
+        comp_card = SectionCard("Competition server")
+        self.server_indicator = QLabel()
+        self.server_indicator.setObjectName("serverIndicator")
+        self.server_indicator.setFixedSize(8, 8)
+        self.server_status_label = QLabel("OFFLINE")
+        self.server_status_label.setObjectName("serverStatusLabel")
+        server_value = QWidget()
+        server_value.setObjectName("kvRow")
+        server_value_layout = QHBoxLayout(server_value)
+        server_value_layout.setContentsMargins(0, 0, 0, 0)
+        server_value_layout.setSpacing(6)
+        server_value_layout.addWidget(self.server_indicator, 0, Qt.AlignVCenter)
+        server_value_layout.addWidget(self.server_status_label, 0, Qt.AlignVCenter)
+        server_row = QHBoxLayout()
+        server_caption = QLabel("Server")
+        server_caption.setObjectName("kvCaption")
+        server_row.addWidget(server_caption)
+        server_row.addStretch()
+        server_row.addWidget(server_value)
+        comp_card.body.addLayout(server_row)
+        self.hss_status_label = QLabel("Idle")
+        self.hss_status_label.setObjectName("hssStatusLabel")
+        self.qr_status_label = QLabel("Searching")
+        self.qr_status_label.setObjectName("statusLabel")
+        for caption, value_label in (
+            ("No-fly zones (HSS)", self.hss_status_label),
+            ("Last QR", self.qr_status_label),
+        ):
+            row = kv_row(caption, value_label)
+            value_label.setObjectName("kvValue")
+            value_label.setMaximumWidth(170)
+            comp_card.body.addWidget(row)
         self.enemy_table = QTableWidget(0, 4)
         self.enemy_table.setObjectName("enemyTable")
-        self.enemy_table.setHorizontalHeaderLabels(["ID", "LAT", "LON", "ALT"])
+        self.enemy_table.setHorizontalHeaderLabels(["RIVAL", "LAT", "LON", "ALT"])
         self.enemy_table.verticalHeader().setVisible(False)
         self.enemy_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.enemy_table.setAlternatingRowColors(True)
-        self.enemy_table.setMinimumHeight(110)
-        self.enemy_table.setMaximumHeight(150)
         self.enemy_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.enemy_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.enemy_table.setShowGrid(False)
-        enemy_card.body.addWidget(self.enemy_table)
-
-        log_card = SectionCard("Event log")
-        log_card.body.addWidget(self.log_ekrani)
-
-        right_scroll_layout.addWidget(nav_card)
-        right_scroll_layout.addWidget(mission_card)
-        right_scroll_layout.addWidget(tactical_card)
-        right_scroll_layout.addWidget(enemy_card)
-        right_scroll_layout.addWidget(log_card, stretch=1)
-        main_layout.addWidget(right_scroll)
+        comp_card.body.addWidget(self.enemy_table, stretch=1)
+        self.enemy_placeholder = QLabel("No rival positions received yet", self.enemy_table)
+        self.enemy_placeholder.setObjectName("tablePlaceholder")
+        self.enemy_placeholder.setAlignment(Qt.AlignCenter)
+        self.enemy_table.viewport().installEventFilter(self)
+        right_layout.addWidget(comp_card, stretch=1)
+        main_layout.addWidget(right_column)
 
         # --- SİSTEMİ ATEŞLE ---
         self.video_thread = VideoThread()
@@ -816,12 +861,16 @@ class AquilaGCS(QMainWindow):
         self.is_armed = not self.is_armed
         command_long_arm_disarm_send(self.master, self.is_armed)
         if self.is_armed:
-            self.btn_arm.setText("ARMED  ·  DISARM")
+            self.btn_arm.setText("HOLD TO DISARM")
             self.btn_arm.setStyleSheet(self.arm_armed_style)
+            self.arm_state_label.setText("ARMED")
+            self.arm_state_label.setStyleSheet(HSS_DANGER_STYLE)
             self.update_log("[SİSTEM] UYARI: UÇAK SİLAHLANDIRILDI (ARMED)!")
         else:
-            self.btn_arm.setText("ARM / DISARM")
+            self.btn_arm.setText("HOLD TO ARM")
             self.btn_arm.setStyleSheet(self.arm_default_style)
+            self.arm_state_label.setText("DISARMED")
+            self.arm_state_label.setStyleSheet("")
             self.update_log("[SİSTEM] Uçak Güvenli Modda (DISARMED).")
 
     def set_flight_mode(self, mode_name):
@@ -1048,7 +1097,7 @@ class AquilaGCS(QMainWindow):
             online = rx_mono is not None and (time.monotonic() - rx_mono) < 3.0
             if online != self.server_online:
                 self.set_server_status(online)
-        self.server_time_label.setText(f"SRV {self.get_server_time_display()}")
+        self.server_time_label.setText(f"Server {self.get_server_time_display()}")
 
     def update_telemetry_ui(self, telemetry_payload):
         payload_with_qr = dict(telemetry_payload)
@@ -1071,9 +1120,9 @@ class AquilaGCS(QMainWindow):
         battery = first_number(telemetry_payload, "iha_batarya", "battery")
         if battery is not None:
             self.battery_bar.setValue(max(0, min(100, int(battery))))
-        mode = telemetry_payload.get("mode")
-        if mode:
-            self.mode_readout.display(str(mode).upper())
+            self.battery_readout.display(f"{battery:.0f}")
+            self.header_battery_label.setText(f"{battery:.0f}%")
+        self._refresh_header_mode(telemetry_payload.get("mode"))
         if heading is not None:
             heading_int = int(heading) % 360
             self.heading_dial.setValue(heading_int)
@@ -1117,14 +1166,28 @@ class AquilaGCS(QMainWindow):
                 return mode_button.text()
         return ""
 
+    def eventFilter(self, obj, event):
+        """Keep the empty-table hint sized to the rival table's viewport."""
+        if obj is self.enemy_table.viewport() and event.type() == QEvent.Resize:
+            vp = self.enemy_table.viewport()
+            self.enemy_placeholder.setGeometry(vp.geometry())
+        return super().eventFilter(obj, event)
+
+    def _refresh_header_mode(self, reported_mode=None):
+        """Top-bar mode: the vehicle's reported mode if telemetry has one, else the selection."""
+        text = str(reported_mode).upper() if reported_mode else self._get_active_flight_mode()
+        self.header_mode_label.setText(text or "--")
+
     def set_connection_status(self, is_connected):
         if is_connected:
             self.connection_indicator.setStyleSheet(theme.dot_style(theme.OK))
             self.connection_text_label.setText("CONNECTED")
+            self.connection_text_label.setStyleSheet(LINK_OK_STYLE)
             self._set_data_flow_alive(True)
         else:
             self.connection_indicator.setStyleSheet(theme.dot_style(theme.DANGER))
             self.connection_text_label.setText("NO LINK")
+            self.connection_text_label.setStyleSheet(LINK_DOWN_STYLE)
             self.dynamic_gps.setText("No fix")
             self.gps_status_label.setText("NO FIX")
             self._set_data_flow_alive(False)
@@ -1346,6 +1409,7 @@ class AquilaGCS(QMainWindow):
         """Sunucudaki rakip İHA konumları → düşman tablosu + koridor hedefi (en yakın rakip)."""
         self.rivals = list(rivals or [])
         self.enemy_table.setRowCount(len(self.rivals))
+        self.enemy_placeholder.setVisible(not self.rivals)
         for row, rv in enumerate(self.rivals):
             values = [
                 f"T{rv.takim_numarasi}",

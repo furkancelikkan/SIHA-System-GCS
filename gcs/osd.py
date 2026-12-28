@@ -27,82 +27,73 @@ def compass_strip(heading: float | None) -> str:
     return f"| {_COMPASS[(idx - 1) % 8]} | {_COMPASS[idx]} | {_COMPASS[(idx + 1) % 8]} |"
 
 
-_TEXT = (240, 236, 230)  # BGR, near-white
-_MUTED = (170, 160, 150)
-_SHADOW = (12, 10, 8)
-_PANEL = (24, 20, 16)
+_TEXT = (240, 240, 240)  # BGR, white
+_MUTED = (175, 170, 165)
+_SHADOW = (10, 10, 10)
+_STRIP = (16, 13, 11)
+_LINE = (235, 235, 235)
 
 
-def _text(
-    img: Any, text: str, org: tuple[int, int], scale: float, color=_TEXT, bold: bool = False
-) -> None:
-    """Text with a 1 px drop shadow so it stays readable on sky and ground.
-
-    The shadow uses the same thickness as the text: Hershey glyph advance grows with
-    thickness, so a thicker outline would drift away from the text.
-    """
-    thickness = 2 if bold else 1
+def _text(img: Any, text: str, org: tuple[int, int], scale: float, color=_TEXT) -> None:
+    """Thin text with a 1 px drop shadow (same thickness, so glyphs do not drift)."""
     x, y = org
-    cv2.putText(img, text, (x + 1, y + 1), _FONT, scale, _SHADOW, thickness, cv2.LINE_AA)
-    cv2.putText(img, text, org, _FONT, scale, color, thickness, cv2.LINE_AA)
+    cv2.putText(img, text, (x + 1, y + 1), _FONT, scale, _SHADOW, 1, cv2.LINE_AA)
+    cv2.putText(img, text, org, _FONT, scale, color, 1, cv2.LINE_AA)
 
 
-def _panel(img: Any, x1: int, y1: int, x2: int, y2: int, alpha: float = 0.55) -> None:
-    h, w = img.shape[:2]
-    x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
-    if x2 <= x1 or y2 <= y1:
+def _strip(img: Any, y1: int, y2: int, alpha: float = 0.55) -> None:
+    """Semi-transparent dark band across the full frame width."""
+    h = img.shape[0]
+    y1, y2 = max(0, y1), min(h, y2)
+    if y2 <= y1:
         return
-    roi = img[y1:y2, x1:x2]
+    roi = img[y1:y2]
     shade = roi.copy()
-    shade[:] = _PANEL
+    shade[:] = _STRIP
     cv2.addWeighted(shade, alpha, roi, 1.0 - alpha, 0, dst=roi)
-    cv2.rectangle(img, (x1, y1), (x2 - 1, y2 - 1), (70, 62, 54), 1, cv2.LINE_AA)
 
 
-def _heading_tape(img: Any, heading: float | None, cx: int, top: int, width: int) -> None:
-    half = width // 2
-    _panel(img, cx - half, top, cx + half, top + 30, alpha=0.45)
-    if heading is not None:
-        hdg = heading % 360.0
-        px_per_deg = width / 90.0  # 90 degrees visible
-        start = int(math.floor(hdg - 45))
-        for deg in range(start, start + 92):
-            if deg % 5:
-                continue
-            x = int(cx + (deg - hdg) * px_per_deg)
-            if x < cx - half + 2 or x > cx + half - 2:
-                continue
-            d = deg % 360
-            if d % 30 == 0:
-                cv2.line(img, (x, top + 20), (x, top + 29), _TEXT, 1, cv2.LINE_AA)
-                label = {0: "N", 90: "E", 180: "S", 270: "W"}.get(d, f"{d // 10:02d}")
-                (tw, _), _ = cv2.getTextSize(label, _FONT, 0.4, 1)
-                _text(img, label, (x - tw // 2, top + 15), 0.4, _TEXT if d % 90 else (196, 184, 63))
-            else:
-                cv2.line(img, (x, top + 25), (x, top + 29), _MUTED, 1, cv2.LINE_AA)
-    # fixed index + value box
-    cv2.line(img, (cx, top + 30), (cx, top + 38), (196, 184, 63), 2, cv2.LINE_AA)
-    label = "---" if heading is None else f"{int(round(heading)) % 360:03d}"
-    (tw, th), _ = cv2.getTextSize(label, _FONT, 0.5, 1)
-    _panel(img, cx - tw // 2 - 7, top + 40, cx + tw // 2 + 7, top + 40 + th + 10, alpha=0.7)
-    _text(img, label, (cx - tw // 2, top + 40 + th + 5), 0.5)
+def _pair(img: Any, caption: str, value: str, x: int, y: int, right: bool = False) -> None:
+    """``CAPTION value`` in one line; ``right`` aligns the pair's right edge to ``x``."""
+    (cw, _), _ = cv2.getTextSize(caption, _FONT, 0.38, 1)
+    (vw, _), _ = cv2.getTextSize(value, _FONT, 0.5, 1)
+    x0 = x - (cw + 6 + vw) if right else x
+    _text(img, caption, (x0, y), 0.38, _MUTED)
+    _text(img, value, (x0 + cw + 6, y), 0.5)
 
 
-def _side_box(
-    img: Any, caption: str, value: str, unit: str, x: int, y: int, align_right: bool
-) -> None:
-    (vw, vh), _ = cv2.getTextSize(value, _FONT, 0.62, 1)
-    (uw, _), _ = cv2.getTextSize(unit, _FONT, 0.38, 1)
-    box_w = max(86, vw + uw + 22)
-    x1 = x - box_w if align_right else x
-    _panel(img, x1, y - 22, x1 + box_w, y + 20, alpha=0.55)
-    _text(img, caption, (x1 + 8, y - 8), 0.34, _MUTED)
-    _text(img, value, (x1 + 8, y + 13), 0.62)
-    _text(img, unit, (x1 + 12 + vw, y + 13), 0.38, _MUTED)
+def _attitude(img: Any, roll: float | None, pitch: float | None) -> None:
+    """Horizon line and pitch ladder (every 10 deg) in thin white lines."""
+    h, w = img.shape[:2]
+    cx, cy = w / 2.0, h / 2.0
+    if roll is None or pitch is None:
+        return
+    px_per_deg = h / 50.0
+    r = -math.radians(roll)  # bank right -> horizon tilts the other way on screen
+    ux, uy = math.cos(r), math.sin(r)  # along the horizon
+    nx, ny = -uy, ux  # towards the ground
+
+    def seg(offset_px: float, half_len: float, gap: float) -> None:
+        ox, oy = cx + nx * offset_px, cy + ny * offset_px
+        for sgn in (-1, 1):
+            p1 = (int(ox + sgn * gap * ux), int(oy + sgn * gap * uy))
+            p2 = (int(ox + sgn * half_len * ux), int(oy + sgn * half_len * uy))
+            cv2.line(img, p1, p2, _LINE, 1, cv2.LINE_AA)
+
+    horizon = pitch * px_per_deg
+    seg(horizon, w * 0.22, w * 0.06)
+    for step in (-20, -10, 10, 20):
+        off = horizon - step * px_per_deg
+        if abs(off) > h * 0.38:
+            continue
+        seg(off, w * 0.06, w * 0.03)
+        lx = int(cx + nx * off + ux * (w * 0.06 + 6))
+        ly = int(cy + ny * off + uy * (w * 0.06 + 6)) + 4
+        _text(img, f"{abs(step)}", (lx, ly), 0.34)
 
 
 def draw_fpv_osd(img: Any, telemetry: Mapping[str, Any]) -> None:
-    """Telemetriden gelen gerçek değerlerle OSD; veri yoksa ``--`` gösterir."""
+    """Thin telemetry over the video: corners plus attitude lines. ``--`` when unknown."""
     h, w = img.shape[:2]
     heading = first_number(telemetry, "iha_yonelme", "heading", "yaw")
     alt = first_number(telemetry, "iha_irtifa", "alt")
@@ -110,26 +101,28 @@ def draw_fpv_osd(img: Any, telemetry: Mapping[str, Any]) -> None:
     bat = first_number(telemetry, "iha_batarya", "battery")
     lat = first_number(telemetry, "iha_enlem", "lat", "enlem")
     lon = first_number(telemetry, "iha_boylam", "lon", "boylam")
+    roll = first_number(telemetry, "iha_yatis", "roll")
+    pitch = first_number(telemetry, "iha_dikilme", "pitch")
 
+    _attitude(img, roll, pitch)
+
+    # fixed aircraft reference: short wings + centre dot
     cx, cy = w // 2, h // 2
-    _heading_tape(img, heading, cx, 14, min(360, int(w * 0.5)))
+    cv2.line(img, (cx - 34, cy), (cx - 12, cy), _LINE, 2, cv2.LINE_AA)
+    cv2.line(img, (cx + 12, cy), (cx + 34, cy), _LINE, 2, cv2.LINE_AA)
+    cv2.circle(img, (cx, cy), 2, _LINE, -1, cv2.LINE_AA)
 
-    mid = cy
-    _side_box(img, "ALT", _fmt(alt, ".1f"), "m", 18, mid, align_right=False)
-    _side_box(img, "GS", _fmt(spd, ".1f"), "m/s", w - 18, mid, align_right=True)
+    pad = 12
+    _strip(img, 0, 28)
+    _pair(img, "ALT", _fmt(alt, ".1f", " m"), pad, 19)
+    hdg_text = "---" if heading is None else f"{int(round(heading)) % 360:03d}"
+    (tw, _), _ = cv2.getTextSize("HDG " + hdg_text, _FONT, 0.45, 1)
+    _pair(img, "HDG", hdg_text, (w - tw) // 2, 19)
+    _pair(img, "SPD", _fmt(spd, ".1f", " m/s"), w - pad, 19, right=True)
 
-    # centre reticle (gapped cross)
-    g, L = 6, 16
-    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        cv2.line(img, (cx + dx * g, cy + dy * g), (cx + dx * L, cy + dy * L), _TEXT, 1, cv2.LINE_AA)
-
-    # bottom strip
-    bottom = h - 14
-    _panel(img, 0, bottom - 20, w, h, alpha=0.5)
-    _text(img, f"BAT {_fmt(bat, '.0f', '%')}", (14, bottom - 2), 0.42)
-    pos = f"{_fmt(lat, '.6f')}  {_fmt(lon, '.6f')}"
-    (tw, _), _ = cv2.getTextSize(pos, _FONT, 0.42, 1)
-    _text(img, pos, (w - tw - 14, bottom - 2), 0.42, _MUTED)
+    _strip(img, h - 26, h)
+    _pair(img, "BAT", _fmt(bat, ".0f", "%"), pad, h - 9)
+    _pair(img, "POS", f"{_fmt(lat, '.6f')}, {_fmt(lon, '.6f')}", w - pad, h - 9, right=True)
 
 
 def estimate_range_m(alt_m: float, cx: float, cy: float, frame_w: int, frame_h: int) -> int:
@@ -168,6 +161,9 @@ def draw_target_hud(img: Any, track: TrackResult, telemetry: Mapping[str, Any]) 
     (tw, th), _ = cv2.getTextSize(label, _FONT, 0.42, 1)
     lx = max(4, min(w - tw - 14, d.x1))
     ly = d.y1 - 8 if d.y1 - th - 14 > 0 else d.y2 + th + 14
-    _panel(img, lx, ly - th - 6, lx + tw + 12, ly + 5, alpha=0.7)
-    cv2.rectangle(img, (lx, ly - th - 6), (lx + 3, ly + 5), color, -1)
+    roi = img[max(0, ly - th - 6) : ly + 5, lx : lx + tw + 12]
+    shade = roi.copy()
+    shade[:] = _STRIP
+    cv2.addWeighted(shade, 0.7, roi, 0.3, 0, dst=roi)
+    cv2.rectangle(img, (lx, ly - th - 6), (lx + 2, ly + 5), color, -1)
     _text(img, label, (lx + 8, ly), 0.42)

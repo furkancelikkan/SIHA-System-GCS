@@ -6,9 +6,7 @@
 
 AQUILA is a ground control station (GCS) written for the TEKNOFEST 2026 Fighter UAV (Savaşan İHA) competition. It detects a rival aircraft in the onboard video, steers the gimbal to keep it centred, decides when a valid lock has been held, and reports the lock, telemetry, kamikaze and QR events to the competition server in the format of the official 2026 communication document. A separate planner routes the aircraft around the server's no-fly zones (HSS).
 
-![GCS main window](docs/images/gcs_overview.png)
-
-*Main window, rendered with a synthetic video and telemetry feed. Screenshots of target tracking in Unity SITL are further down.*
+![GCS tracking a target in Unity SITL (April 2026 build)](docs/images/gcs_target_tracking.png)
 
 **Status.** Tested in a Unity software-in-the-loop (SITL) environment and against a mock competition server that enforces the document's rules. End-to-end locking on a real aircraft and the real server has not been validated.
 
@@ -64,6 +62,12 @@ python gui_main.py
 
 Before opening the Unity project, import the free **Simple Aircraft Pack** by Polyeler from the Unity Asset Store; the target aircraft prefab comes from it and is not redistributed here. Then press Play in the Unity scene `Savasan_IHA_SITL/Assets/unity son.unity` (Unity 6000.4.3f1) to stream video and telemetry. `python main.py` runs the same tracking loop without the GUI, and `python lockon_simulator.py` tests the lock rule with the mouse.
 
+To check the video view without Unity, stream any recorded flight video (MP4, WebM, AVI) to the GCS the same way the simulator does, one JPEG frame per UDP datagram:
+
+```bash
+python tools/play_video_udp.py flight.mp4 --loop
+```
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -103,9 +107,9 @@ Before opening the Unity project, import the free **Simple Aircraft Pack** by Po
 
 ## Screenshots
 
-| Target tracking (April 2026 build) | Lock active (April 2026 build) |
+| Lock active (April 2026 build) | Debug overlay (April 2026 build) |
 |---|---|
-| ![Target tracking](docs/images/gcs_target_tracking.png) | ![Lock active](docs/images/gcs_lock_active.png) |
+| ![Lock active](docs/images/gcs_lock_active.png) | ![Debug overlay](docs/images/gcs_debug_overlay.png) |
 
 | Unity and Python side by side |
 |---|

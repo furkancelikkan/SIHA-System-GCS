@@ -9,9 +9,17 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from gcs import theme
 
@@ -203,7 +211,7 @@ def kv_row(caption: str, value_label: QLabel) -> QWidget:
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 2, 0, 2)
     layout.setSpacing(6)
-    cap = QLabel(caption.upper())
+    cap = QLabel(caption)
     cap.setObjectName("kvCaption")
     value_label.setObjectName("kvValue")
     value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -211,3 +219,75 @@ def kv_row(caption: str, value_label: QLabel) -> QWidget:
     layout.addStretch()
     layout.addWidget(value_label)
     return row
+
+
+class HoldButton(QPushButton):
+    """Button that emits ``confirmed`` only after being held down for ``hold_ms``.
+
+    Releasing early cancels. A fill bar shows the hold progress.
+    """
+
+    confirmed = Signal()
+
+    def __init__(self, text: str, hold_ms: int = 1200, parent=None):
+        super().__init__(text, parent)
+        self._hold_ms = hold_ms
+        self._progress = 0.0
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+        self.pressed.connect(self._start)
+        self.released.connect(self._cancel)
+
+    def _start(self) -> None:
+        self._clock.start()
+        self._progress = 0.0
+        self._timer.start()
+
+    def _cancel(self) -> None:
+        self._timer.stop()
+        self._progress = 0.0
+        self.update()
+
+    def _tick(self) -> None:
+        self._progress = min(1.0, self._clock.elapsed() / self._hold_ms)
+        self.update()
+        if self._progress >= 1.0:
+            self._timer.stop()
+            self._progress = 0.0
+            self.setDown(False)
+            self.confirmed.emit()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if self._progress <= 0.0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        color = QColor(theme.TEXT_PRIMARY)
+        color.setAlpha(40)
+        p.setBrush(color)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        r.setWidth(r.width() * self._progress)
+        p.drawRoundedRect(r, 6, 6)
+        bar = QColor(theme.TEXT_PRIMARY)
+        p.setBrush(bar)
+        p.drawRect(QRectF(r.left(), r.bottom() - 2, r.width(), 2))
+        p.end()
+
+
+def mini_readout(caption: str, value_label: QLabel) -> QFrame:
+    """Small caption-over-value tile; ``value_label`` stays owned by the caller."""
+    tile = QFrame()
+    tile.setObjectName("readout")
+    layout = QVBoxLayout(tile)
+    layout.setContentsMargins(10, 8, 10, 8)
+    layout.setSpacing(2)
+    cap = QLabel(caption.upper())
+    cap.setObjectName("readoutCaption")
+    value_label.setObjectName("miniValue")
+    layout.addWidget(cap)
+    layout.addWidget(value_label)
+    return tile
