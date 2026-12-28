@@ -15,8 +15,9 @@ from dataclasses import dataclass
 
 UDP_BIND_HOST: str = os.getenv("AQUILA_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
 
-# Video JPEG akışı (VideoThread)
-VIDEO_STREAM_UDP_PORT: int = int(os.getenv("AQUILA_VIDEO_UDP_PORT", "14550"))
+# Video JPEG akışı (VideoThread). Unity UnityVideoSender 5000'e gönderir;
+# 14550 MAVLink dinleyicisine ayrılmıştır, çakışmaması için video 5000'de.
+VIDEO_STREAM_UDP_PORT: int = int(os.getenv("AQUILA_VIDEO_UDP_PORT", "5000"))
 VIDEO_SOCKET_TIMEOUT_SEC: float = float(os.getenv("AQUILA_VIDEO_SOCK_TIMEOUT", "0.03"))
 VIDEO_RECV_MAX_BYTES: int = int(os.getenv("AQUILA_VIDEO_RECV_MAX", "65536"))
 VIDEO_FRAME_STALE_SEC: float = float(os.getenv("AQUILA_VIDEO_FRAME_STALE_SEC", "1.0"))

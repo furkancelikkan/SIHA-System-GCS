@@ -86,9 +86,10 @@ def init_camera(cfg: Config, logger):
     """Unity'den gelen raw JPEG UDP paketlerini dinlemek için soket (VideoCapture yok)."""
     video_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     video_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    video_sock.bind(("127.0.0.1", 5000))
+    addr = (app_config.UDP_BIND_HOST, app_config.VIDEO_STREAM_UDP_PORT)
+    video_sock.bind(addr)
     video_sock.settimeout(0.05)
-    logger.info("UDP JPEG listener bound on 127.0.0.1:5000 (timeout=0.05s, recvfrom max 65536)")
+    logger.info("UDP JPEG listener bound on %s:%d (timeout=0.05s, recvfrom max 65536)", *addr)
     return video_sock
 
 
