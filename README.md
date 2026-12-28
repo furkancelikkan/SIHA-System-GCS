@@ -6,7 +6,9 @@
 
 AQUILA is a ground control station (GCS) written for the TEKNOFEST 2026 Fighter UAV (Savaşan İHA) competition. It detects a rival aircraft in the onboard video, steers the gimbal to keep it centred, decides when a valid lock has been held, and reports the lock, telemetry, kamikaze and QR events to the competition server in the format of the official 2026 communication document. A separate planner routes the aircraft around the server's no-fly zones (HSS).
 
-![GCS tracking a target in Unity SITL (April 2026 build)](docs/images/gcs_target_tracking.png)
+![AQUILA GCS main window at 1920x1080](docs/images/gcs_live_video.png)
+
+<sub>Main window at 1920×1080. The video is a recorded aerial flight streamed with `tools/play_video_udp.py`, and the telemetry values are test input. Video frame: "BERLIN VIA DRONE" by STUDIO K, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:BERLIN_VIA_DRONE_by_STUDIO_K.webm). This screenshot is shared under the same licence.</sub>
 
 **Status.** Tested in a Unity software-in-the-loop (SITL) environment and against a mock competition server that enforces the document's rules. End-to-end locking on a real aircraft and the real server has not been validated.
 
@@ -103,17 +105,14 @@ python tools/play_video_udp.py flight.mp4 --loop
 
 - The detector is the stock YOLO11n `airplane` class. A model trained on fixed-wing UAV images is needed for the competition.
 - The gimbal controller is proportional only, so fast-turning targets cause lag and overshoot.
-- Several screenshots are from the April 2026 build, before the OSD showed live telemetry instead of placeholder values.
 
 ## Screenshots
 
-| Lock active (April 2026 build) | Debug overlay (April 2026 build) |
+| No video signal | Log tab |
 |---|---|
-| ![Lock active](docs/images/gcs_lock_active.png) | ![Debug overlay](docs/images/gcs_debug_overlay.png) |
+| ![No video](docs/images/gcs_no_video.png) | ![Log tab](docs/images/gcs_log_tab.png) |
 
-| Unity and Python side by side |
-|---|
-| ![SITL](docs/images/sitl_unity_python.png) |
+When frames stop, the video view shows a plain "No video" screen and hides the OSD. The Log tab shows the event log, the telemetry uplink to the competition server and the QR detections side by side.
 
 ## License
 
